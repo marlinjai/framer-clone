@@ -30,6 +30,8 @@ import {
   type UpdateSiteProductInput,
 } from '@/server/catalogOps/writes';
 import { MAX_OPTIONS, MAX_OPTION_VALUES } from '@/lib/catalog/types';
+import { catalogChangeGate, type GatedChange } from '@/server/catalogOps/liveGate';
+import type { ApprovalSubject } from './approvals';
 import type { ToolContext, ToolDef, ToolResult } from './tools';
 
 /** What tools.ts lends these tools. */
@@ -38,6 +40,15 @@ export interface CatalogToolKit {
   read: (ctx: ToolContext, run: () => Promise<ToolResult>) => Promise<ToolResult>;
   /** Runs `run` under the key's write budget (one write of a key at a time). */
   write: (ctx: ToolContext, run: () => Promise<ToolResult>) => Promise<ToolResult>;
+  /** The person's yes (the site publish confirmation: a dialog, or an approval link), then `write` under the write budget. */
+  approve: (
+    ctx: ToolContext,
+    subject: ApprovalSubject,
+    summary: string,
+    approvalId: string | undefined,
+    done: string,
+    write: () => Promise<ToolResult>,
+  ) => Promise<ToolResult>;
   toolResult: (output: Record<string, unknown>, isError: boolean) => ToolResult;
   errorResult: (error: { code: string; message: string; [k: string]: unknown }) => ToolResult;
 }
@@ -77,6 +88,16 @@ const listArgs = z.strictObject({
   limit: z.number().int().min(1).max(100).optional().describe('Products per page, default 50.'),
 });
 
+const approvalId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .optional()
+  .describe(
+    "Only after the person approved a live shop change through the approval link: the approvalId the previous call answered. Send the same other arguments again.",
+  );
+
 // ---------- write arguments ----------
 // Shapes and sizes only; every rule of the catalogue (handles, SKUs, kinds, the variant limit) is the repository's,
 // so a refusal names the same field and code as in the editor.
@@ -108,6 +129,7 @@ const createArgs = z.strictObject({
   price: cents.nullable().optional().describe('The price in whole cents (4900 is 49.00 EUR); null or absent for none yet.'),
   handle: z.string().max(120).optional().describe('The address part, lower case words with hyphens; made from the title when absent.'),
   ...productFields,
+  approvalId,
 });
 
 const updateArgs = z
@@ -119,8 +141,9 @@ const updateArgs = z
     kind: z.enum(['physical', 'service']).optional().describe('A product with options or several variants cannot become a service.'),
     status: z.enum(['draft', 'published', 'archived']).optional().describe('archived takes it off the shop and keeps it for orders; draft or published brings it back.'),
     ...productFields,
+    approvalId,
   })
-  .refine((a) => Object.keys(a).some((k) => k !== 'siteId' && k !== 'productId'), { message: 'name at least one field to change' });
+  .refine((a) => Object.keys(a).some((k) => !['siteId', 'productId', 'approvalId'].includes(k)), { message: 'name at least one field to change' });
 
 const optionValue = z.union([
   z.string().max(100),
@@ -139,6 +162,7 @@ const optionsArgs = z.strictObject({
     )
     .max(MAX_OPTIONS)
     .describe(`The product's full option list, at most ${MAX_OPTIONS}; an empty list removes every option.`),
+  approvalId,
 });
 
 const variantArgs = z
@@ -152,8 +176,9 @@ const variantArgs = z
     compareAt: cents.nullable().optional().describe('The struck-through former price in whole cents; null for none.'),
     manageInventory: z.boolean().optional().describe('Whether stock is tracked for this variant (never for a service).'),
     allowBackorder: z.boolean().optional().describe('Whether it may still be sold when out of stock.'),
+    approvalId,
   })
-  .refine((a) => Object.keys(a).some((k) => !['siteId', 'productId', 'variantId'].includes(k)), { message: 'name at least one field to change' });
+  .refine((a) => Object.keys(a).some((k) => !['siteId', 'productId', 'variantId', 'approvalId'].includes(k)), { message: 'name at least one field to change' });
 
 const adjustArgs = z.strictObject({
   siteId,
@@ -180,12 +205,43 @@ const setStockArgs = z.strictObject({
   available: z.number().int().min(0).max(1_000_000_000).describe('The units available to sell after the change (a count, not a change).'),
 });
 
+/** The arguments without the approval id, as the catalogue operations take them. */
+function withoutApproval<T extends { approvalId?: string }>(args: T): Omit<T, 'approvalId'> {
+  const rest: Partial<T> = { ...args };
+  delete rest.approvalId;
+  return rest as Omit<T, 'approvalId'>;
+}
+
+const LIVE_SHOP_NOTE =
+  ' On a shop that takes real orders the PERSON approves this change first: through your client\'s confirmation dialog, or this tool answers `approvalRequired` with an `approvalUrl` and a `summary`; give both to the person, who opens the link, signs in and approves; then call again with the same arguments and `approvalId`. You cannot approve it yourself.';
+
 const WRITE_ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
 
 /** The catalogue tools, with tools.ts's helpers. */
 export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
   const answer = <T>(result: CatalogOpsResult<T>): ToolResult =>
     result.ok ? kit.toolResult(result.value as Record<string, unknown>, false) : kit.errorResult(result.error);
+
+  /**
+   * A change the live shop rule may hold for a person's yes (src/server/catalogOps/liveGate.ts): the gate's checks
+   * under the read budget, then the write at once, or after the person approved this exact change.
+   */
+  const gated = (ctx: ToolContext, change: GatedChange, approval: string | undefined, write: () => Promise<ToolResult>) =>
+    kit.read(ctx, async () => {
+      const gate = await catalogChangeGate(ctx.caller, change, catalogDeps(ctx));
+      if (!gate.ok) return kit.errorResult(gate.error);
+      if (!gate.value.needsPerson) return kit.write(ctx, write);
+      const subject: ApprovalSubject = {
+        action: 'catalog',
+        tenantId: ctx.key.tenantId,
+        keyId: ctx.key.keyId,
+        scope: ctx.caller.scope,
+        siteId: gate.value.siteId,
+        version: 0,
+        token: gate.value.fingerprint,
+      };
+      return kit.approve(ctx, subject, gate.value.summary, approval, 'changed in the shop', write);
+    });
 
   const defs: Array<ToolDef<z.ZodType>> = [
     {
@@ -214,45 +270,59 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
       name: 'create_product',
       title: 'Create a shop product',
       description:
-        "Adds a product or service to a site's shop catalogue, as a draft unless status is published. A physical product starts with one variant with a generated SKU and tracked stock (set options with set_product_options for sizes or colours); a service has one variant without stock. The other fields (description, tax class, tags, SEO and so on) can be given here too. Requires an owner or admin key. Repeat with the same idempotencyKey after a timeout: the answer is the same product with replayed true, never a second one. A repeat answers the product as it is: it never undoes a change made since, and never applies a changed price, status or handle (use update_product and update_variant for those); one with another title or kind is refused.",
+        "Adds a product or service to a site's shop catalogue, as a draft unless status is published. A physical product starts with one variant with a generated SKU and tracked stock (set options with set_product_options for sizes or colours); a service has one variant without stock. The other fields (description, tax class, tags, SEO and so on) can be given here too. Requires an owner or admin key. Repeat with the same idempotencyKey after a timeout: the answer is the same product with replayed true, never a second one. A repeat answers the product as it is: it never undoes a change made since, and never applies a changed price, status or handle (use update_product and update_variant for those); one with another title or kind is refused." + LIVE_SHOP_NOTE,
       args: createArgs,
       annotations: { ...WRITE_ANNOTATIONS, idempotentHint: true },
-      run: (ctx, args) => kit.write(ctx, async () => answer(await createSiteProduct(ctx.caller, args as CreateSiteProductInput, catalogDeps(ctx)))),
+      confirms: true,
+      run: (ctx, args) => {
+        const a = args as CreateSiteProductInput & { approvalId?: string };
+        const input = withoutApproval(a);
+        return gated(ctx, { tool: 'create_product', args: input }, a.approvalId, async () => answer(await createSiteProduct(ctx.caller, input, catalogDeps(ctx))));
+      },
     },
     {
       name: 'update_product',
       title: 'Change a shop product',
       description:
-        "Changes a product's own fields, only the ones named: title, handle, kind, status (draft, published or archived), product type, tags, description, tax class, price basis, unit label, SEO title and description. Prices are per variant (update_variant). Only a product of this site's own catalogue; a product of another site is not_found.",
+        "Changes a product's own fields, only the ones named: title, handle, kind, status (draft, published or archived), product type, tags, description, tax class, price basis, unit label, SEO title and description. Prices are per variant (update_variant). Only a product of this site's own catalogue; a product of another site is not_found." + LIVE_SHOP_NOTE,
       args: updateArgs,
       annotations: { ...WRITE_ANNOTATIONS, idempotentHint: true },
-      run: (ctx, args) => kit.write(ctx, async () => answer(await updateSiteProduct(ctx.caller, args as UpdateSiteProductInput, catalogDeps(ctx)))),
+      confirms: true,
+      run: (ctx, args) => {
+        const a = args as UpdateSiteProductInput & { approvalId?: string };
+        const input = withoutApproval(a);
+        return gated(ctx, { tool: 'update_product', args: input }, a.approvalId, async () => answer(await updateSiteProduct(ctx.caller, input, catalogDeps(ctx))));
+      },
     },
     {
       name: 'set_product_options',
       title: "Set a product's options",
       description:
-        `Replaces a physical product's options (at most ${MAX_OPTIONS}, for example Size and Colour) and so its variants, one per combination (at most 100). Send the full list each time. Options and values are matched to the stored ones by name (or id), so a value kept keeps its variant's price, stock and SKU; a value left out removes its variant. A new variant starts with the price, stock tracking and backorder setting of a kept variant (or of the product's first variant), a generated SKU and no stock: change each with update_variant.`,
+        `Replaces a physical product's options (at most ${MAX_OPTIONS}, for example Size and Colour) and so its variants, one per combination (at most 100). Send the full list each time. Options and values are matched to the stored ones by name (or id), so a value kept keeps its variant's price, stock and SKU; a value left out removes its variant. A new variant starts with the price, stock tracking and backorder setting of a kept variant (or of the product's first variant), a generated SKU and no stock: change each with update_variant.` + LIVE_SHOP_NOTE,
       args: optionsArgs,
       annotations: { ...WRITE_ANNOTATIONS, destructiveHint: true, idempotentHint: true },
-      run: (ctx, args) =>
-        kit.write(ctx, async () => {
-          const a = args as { siteId: string; productId: string; options: AgentOptionInput[] };
-          return answer(await setSiteProductOptions(ctx.caller, a, catalogDeps(ctx)));
-        }),
+      confirms: true,
+      run: (ctx, args) => {
+        const a = args as { siteId: string; productId: string; options: AgentOptionInput[]; approvalId?: string };
+        const input = withoutApproval(a);
+        return gated(ctx, { tool: 'set_product_options', args: input }, a.approvalId, async () =>
+          answer(await setSiteProductOptions(ctx.caller, input, catalogDeps(ctx))),
+        );
+      },
     },
     {
       name: 'update_variant',
       title: 'Change a product variant',
       description:
-        "Changes one variant of a product: SKU, barcode, price and compare-at price in whole cents, whether stock is tracked, whether it may be sold out of stock. Only the fields named change. Stock levels are changed with adjust_stock or set_stock.",
+        "Changes one variant of a product: SKU, barcode, price and compare-at price in whole cents, whether stock is tracked, whether it may be sold out of stock. Only the fields named change. Stock levels are changed with adjust_stock or set_stock." + LIVE_SHOP_NOTE,
       args: variantArgs,
       annotations: { ...WRITE_ANNOTATIONS, idempotentHint: true },
-      run: (ctx, args) =>
-        kit.write(ctx, async () => {
-          const a = args as Parameters<typeof updateSiteVariant>[1];
-          return answer(await updateSiteVariant(ctx.caller, a, catalogDeps(ctx)));
-        }),
+      confirms: true,
+      run: (ctx, args) => {
+        const a = args as Parameters<typeof updateSiteVariant>[1] & { approvalId?: string };
+        const input = withoutApproval(a);
+        return gated(ctx, { tool: 'update_variant', args: input }, a.approvalId, async () => answer(await updateSiteVariant(ctx.caller, input, catalogDeps(ctx))));
+      },
     },
     {
       name: 'adjust_stock',

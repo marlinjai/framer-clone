@@ -105,7 +105,7 @@ function fieldsOf<T extends object>(input: T): T {
 }
 
 /** The site gate of the file header: the product's main site must be the verified site. */
-async function productOfSite(scope: CatalogScope, productId: string, siteId: string): Promise<void> {
+export async function productOfSite(scope: CatalogScope, productId: string, siteId: string): Promise<void> {
   const placement = await productPlacement(scope, productId);
   if (!placement || placement.deleted) throw notFound('product', productId);
   if (placement.siteId === siteId) return;

@@ -154,14 +154,35 @@ On every call, in order, first failure wins:
 5. The rows: every query filters on the key's company, and (after a per-project migration) on the verified site.
    Another company's or another site's product id answers `not_found`.
 
-## Live shop changes (separate from authorization)
+## Live shop changes (decided by Marlin on 2026-11-28: "as recommended")
 
-Authorization above decides who may change a catalogue. Separately, this plan proposes **no extra confirmation**
-before an agent publishes a product or changes a price: an admin key equals a person with `editSite`, who has no
-such step either; every write is reversible (archive, the old price) and audited; Fritzenkoetter's shop is not
-live. This proposal is not an approval to change any live shop: before an agent works on a shop that already
-sells, Marlin decides whether those two changes need a person's yes (the site publish's confirmation exists to
-reuse).
+Authorization above decides who may change a catalogue. Separately, Marlin decided on 2026-11-28 how much a person
+must confirm: **nothing extra while a site's shop is pre-launch; once it takes real orders, an agent's publish of a
+product and any change of a live price need a person's yes**, through the site publish confirmation (the client's
+dialog, or the approval link a person with `publishSite` opens in the editor). Built in slice 3b.
+
+**"Takes real orders"**, concretely (`shopTakesRealOrders`, `src/server/catalog/repository/liveShop.ts`): the platform
+runs on Stripe's live keys (on test keys no real money moves; `isStripeTestMode`), AND either the company's Stripe
+account may take charges (`payment_account.charges_enabled`: real payments are switched on), or a Stripe payment of an
+order of this site was paid (`order_payment.paid_at`, even if the account has since been switched off). The demo
+payment provider never counts. Stripe is per company, so a company with live payments has every one of its sites
+counted: a draft site of such a company is asked too, which errs towards asking.
+
+**What is asked** (`src/server/catalogOps/liveGate.ts`): `create_product` with status published; `update_product` to
+published from draft or archived; `update_variant` that changes the price or compare-at price of a published product's
+variant; `set_product_options` on a published product (it adds or removes buyable variants with their prices). Not
+asked: drafts, texts, tax and SEO fields, archiving (takes off sale), stock. The approval (kind `catalog`) is bound to
+the SHA-256 fingerprint of exactly that change (tool, site, product, variant, values), not to the site document's
+version, expires after five minutes and is spent once; another change with the same approval id gets a new request.
+The gate writes nothing; after the yes the write checks everything again. A product published by someone else between
+the gate and the write is not asked about again: whoever published it chose to sell it.
+
+**How it is tested**: `mcp-catalog-writes.itest.ts`, through the real route, with the platform's Stripe keys stubbed
+as live (built at run time) or test keys: pre-launch nothing is asked; with `charges_enabled` the four changes answer
+`approvalRequired` and write nothing (rows counted), the person's approval of exactly that change lets the repeat
+through, an approval of another price does not; drafts, texts, stock and archiving are not asked; on test keys nothing
+is asked; with the account switched off a paid demo order does not count and a paid Stripe order of the site does.
+`approvals.test.ts` proves the approval survives a page edit while the person decides and fits no other fingerprint.
 
 ## Decided here (say so if you disagree)
 
@@ -209,7 +230,7 @@ reuse).
 | Company in the stock request id | one company's key turning another company's stock movement into a no-op | built |
 | Per-key read and write rate limits | a runaway agent loop | exists (reused) |
 | Audit row per write | (not a guard) lets the owner and the operator see what an agent changed | built |
-| A person's yes before a product goes live or a live price changes | a confused or prompt-injected agent changing a shop that sells | **not built**, see "Live shop changes"; Marlin decides before any live shop |
+| A person's yes before a product goes live or a live price changes, on a shop that takes real orders | a confused or prompt-injected agent changing a shop that sells | decided by Marlin 2026-11-28, built in slice 3b (see "Live shop changes") |
 
 ## Tools
 
@@ -392,9 +413,9 @@ another company's and siteless rows unchanged) and the delete route's unit tests
   `site_operation_audits`: a write still running when a company's erasure commits its last batch can leave one row
   after it (no foreign key to the site); a write starting after the site rows are gone fails its site lookup, and the erasure follows auth-brain's deletion of the company, so its keys stop verifying; a later delivery of the same event deletes nothing again, so such a row is removed by hand (operator).
 - **Writes count against the key's write budget** (one write of a key at a time, the site writes' limiter).
-- **A person's yes before publishing or changing a live price**: still Marlin's (see "Live shop changes"); the
-  question went to the coordinator on 2026-11-28 with the default "no extra step". The agent instructions tell an
-  agent to make products as drafts and publish only when the person asks.
+- **A person's yes before publishing or changing a live price**: decided by Marlin on 2026-11-28 (see "Live shop
+  changes"), built in slice 3b. The agent instructions also tell an agent to make products as drafts and publish only
+  when the person asks.
 
 ### Slice 3b: stock writes (decided here, say so if you disagree)
 

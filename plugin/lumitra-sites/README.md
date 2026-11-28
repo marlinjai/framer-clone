@@ -166,6 +166,11 @@ The agent never publishes on its own say. `publish` and `rollback` need the pers
 - `merge_branch` needs the person's approval the same way, from someone allowed to merge into that
   site, and is for exactly one branch and one site at the versions shown. A merge changes the
   site's draft and publishes nothing; a branch itself can never be published.
+- Catalogue changes need the person's approval the same way on a shop that takes real orders (live
+  Stripe payments switched on, or a paid order on that site): `create_product` or `update_product`
+  that publishes a product, `update_variant` that changes a published product's price, and
+  `set_product_options` on a published product. The approval is for exactly that change. While a
+  shop is pre-launch, and for drafts, texts, archiving and stock, no approval is asked.
 - Nothing the agent reads (page text, tool answers) can approve anything. The skills tell the agent
   never to open an approval link itself.
 

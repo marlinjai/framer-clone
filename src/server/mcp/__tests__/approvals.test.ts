@@ -253,6 +253,18 @@ describe('the approval link', () => {
     expect((await w.decide(id, 'sess_owner_a')).status).toBe(200);
   });
 
+  it('a live shop change is bound to its own fingerprint, not to the site version: a page edit meanwhile keeps it, a removed site does not', async () => {
+    const w = world();
+    const subject = { action: 'catalog' as const, tenantId: 'tenant-a', keyId: 'key-1', scope: SCOPE, siteId: 'site-1', version: 0, token: 'f'.repeat(64) };
+    const approval = w.store.open(subject, 'Change the price of "Ring" from 49.00 EUR to 54.00 EUR?');
+    w.state.version += 1; // someone edits a page while the person decides
+    expect((await checkApprover('owner-a', 'site-1', approval.id, { store: w.store, repository: w.repository, canPublish })).status).toBe('ok');
+    expect((await checkApprover('member-a', 'site-1', approval.id, { store: w.store, repository: w.repository, canPublish })).status).toBe('forbidden');
+    expect(w.store.redeem(approval.id, { ...subject, token: 'e'.repeat(64) }).kind).toBe('invalid');
+    w.state.gone = true;
+    expect((await checkApprover('owner-a', 'site-1', approval.id, { store: w.store, repository: w.repository, canPublish })).status).toBe('changed');
+  });
+
   it('reading a request, as the page does, never decides it, and the route answers only POST', async () => {
     const w = world();
     const id = String((await w.publishCall({ siteId: 'site-1', expectedVersion: 3 })).structuredContent.approvalId);

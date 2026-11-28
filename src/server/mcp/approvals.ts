@@ -2,7 +2,7 @@ import 'server-only';
 
 // src/server/mcp/approvals.ts
 //
-// The person's approval of a publish or a rollback an agent asked for, for an
+// The person's approval of a publish, a rollback, a merge or a live shop change an agent asked for, for an
 // MCP client without a confirmation dialog (plan
 // docs/plans/2026-11-02-lumitra-sites-agent-plugin.md, decision 6).
 //
@@ -40,7 +40,12 @@ export const APPROVALS_PER_KEY = 5;
 export const APPROVALS_MAX = 5_000;
 
 export interface ApprovalSubject {
-  action: 'publish' | 'rollback' | 'merge';
+  /**
+   * `catalog`: an agent's catalogue change on a shop that takes real orders (publishing a product, changing a live
+   * price; docs/plans/2026-11-27-agent-catalogue-tools.md, "Live shop changes"). `version` is 0 and `token` the
+   * fingerprint of the exact change (tool, product, variant, values), so the approval is for nothing else.
+   */
+  action: 'publish' | 'rollback' | 'merge' | 'catalog';
   tenantId: string;
   keyId: string;
   scope: TenantScope;
