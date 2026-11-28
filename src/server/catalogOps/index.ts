@@ -2,9 +2,10 @@ import 'server-only';
 
 // src/server/catalogOps/index.ts
 //
-// The catalogue operations for agents (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slice 1): what
-// the MCP catalogue tools (src/server/mcp/catalogTools.ts) run. No query of its own: every read goes through
-// the repository functions the editor's catalogue routes call (src/server/catalog/repository).
+// The catalogue operations for agents (plan docs/plans/2026-11-27-agent-catalogue-tools.md): what the MCP
+// catalogue tools (src/server/mcp/catalogTools.ts) run. The reads are here (slice 1), the writes in ./writes.ts
+// (slice 3). No query of its own: every read and write goes through the repository functions the editor's catalogue
+// routes call (src/server/catalog/repository).
 //
 // A catalogue is named by its SITE: the catalogue belongs to the project (decided by Marlin on 2026-11-28).
 // "The catalogue of this site" is the site's own products once its company's catalogue is assigned to its sites
@@ -19,7 +20,7 @@ import 'server-only';
 //      group come from the key's verification, never from the request. That verification also refused a key
 //      whose workspace holds a site stamped with another company (verifyCompanyKey's site-row check), so a
 //      site found in the caller's workspace belongs to the caller's company.
-//   2. The action: viewSite for reads (the editor's catalogue rule); a permission service that cannot answer is
+//   2. The action: viewSite for reads, editSite for writes (the editor's catalogue rule); a permission service that cannot answer is
 //      `unavailable`, never a yes or a no.
 //   3. The site: looked up in the caller's workspace and tenant group (branchOfSite). Another company's site is
 //      `site_not_found`; a branch id resolves to its main site, which owns the catalogue.
@@ -124,15 +125,32 @@ export async function resolveSiteCatalog(
   }
 }
 
+/**
+ * A refusal of the operations layer itself (not the repository's), thrown inside an operation's body so it ends the
+ * operation like a CatalogError does: `idempotency_key_reused`, `shared_catalogue`.
+ */
+export class CatalogOpsRefusal extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'CatalogOpsRefusal';
+  }
+}
+
 /** A thrown error as a result: the catalogue's own refusals with their codes, anything else logged and generic. */
 function fromError(err: unknown): CatalogOpsResult<never> {
+  if (err instanceof CatalogOpsRefusal) return fail({ ...err.details, code: err.code, message: err.message });
   const body = catalogErrorBody(err);
   if (body) return fail({ ...body.details, code: body.code, message: body.message });
   console.error('[catalog-ops] a catalogue operation failed', err instanceof Error ? err.message : typeof err);
   return fail({ code: 'failed', message: CATALOG_OPS_FAILURE });
 }
 
-async function run<T>(
+/** One operation on a site's catalogue: the checks of the file header, then `body`; every way out is a result. */
+export async function runOnSite<T>(
   caller: SiteOpsCaller,
   siteId: string,
   action: SiteOpsAction,
@@ -162,7 +180,7 @@ function listItemView(item: ProductListItem): AgentProductListItem {
   return view as AgentProductListItem;
 }
 
-function productView(product: ProductDetail): AgentProduct {
+export function productView(product: ProductDetail): AgentProduct {
   const view: Partial<ProductDetail> = { ...product };
   delete view.collections;
   delete view.hiddenSiteIds;
@@ -190,7 +208,7 @@ export async function listSiteProducts(
   deps: CatalogOpsDeps = {},
 ): Promise<CatalogOpsResult<{ siteId: string; items: AgentProductListItem[]; nextCursor: string | null; total: number }>> {
   const { siteId, ...query } = input;
-  return run(caller, siteId, 'viewSite', deps, async ({ scope, siteId: site }) => {
+  return runOnSite(caller, siteId, 'viewSite', deps, async ({ scope, siteId: site }) => {
     const page = await listProducts(scope, { ...query, site });
     return { siteId: site, items: page.items.map(listItemView), nextCursor: page.nextCursor, total: page.total };
   });
@@ -202,7 +220,7 @@ export async function getSiteProduct(
   input: { siteId: string; productId: string },
   deps: CatalogOpsDeps = {},
 ): Promise<CatalogOpsResult<{ siteId: string; product: AgentProduct }>> {
-  return run(caller, input.siteId, 'viewSite', deps, async ({ scope, siteId: site }) => {
+  return runOnSite(caller, input.siteId, 'viewSite', deps, async ({ scope, siteId: site }) => {
     if (!(await isProductOnSite(scope, input.productId, site))) throw notFound('product', input.productId);
     const product = await getProduct(scope, input.productId);
     return { siteId: site, product: productView(product) };

@@ -135,6 +135,31 @@ const updateInput = z
   });
 export type UpdateProductInput = z.input<typeof updateInput>;
 
+/** Refuses (INVALID_INPUT) what updateProduct would refuse for its input alone, before anything is written. */
+export function checkProductUpdate(input: UpdateProductInput): void {
+  const parsed = updateInput.safeParse(input);
+  if (!parsed.success) throw invalid(parsed.error.issues);
+}
+
+/**
+ * Where a product id stands in the company's catalogue, deleted rows included: its main site (null for a row without
+ * one), its title and kind, and whether it is deleted. Null when the company has no product with this id. For the
+ * agent tools' site gate and idempotency check (src/server/catalogOps), which must see a row getProduct hides.
+ */
+export async function productPlacement(
+  scope: CatalogScope,
+  productId: string,
+): Promise<{ siteId: string | null; title: string; kind: 'physical' | 'service'; deleted: boolean } | null> {
+  const row = await scope.db
+    .selectFrom('product')
+    .select(['site_id', 'title', 'kind', 'deleted_at'])
+    .where('tenant_id', '=', scope.tenantId)
+    .where('id', '=', productId)
+    .executeTakeFirst();
+  if (!row) return null;
+  return { siteId: row.site_id, title: row.title, kind: row.kind === 'service' ? 'service' : 'physical', deleted: row.deleted_at !== null };
+}
+
 // --- one product ------------------------------------------------------------
 
 /** The product with its options, variants, images, collections and hidden sites, or NOT_FOUND. */
@@ -347,13 +372,20 @@ export async function createProduct(
    * The main site the product belongs to (migration 033), already verified by the caller as a site of the company (the editor's
    * routes: src/server/catalog/http/site.ts); null or absent makes a company item, offered only to the Books once the company is assigned.
    */
-  placement: { siteId?: string | null } = {},
+  placement: {
+    siteId?: string | null;
+    /**
+     * The new product's id, for a caller that derives it from an idempotency key (the agent tools, src/server/catalogOps):
+     * a repeat then meets the primary key instead of making a second product. A random one otherwise.
+     */
+    id?: string;
+  } = {},
 ): Promise<ProductDetail> {
   const parsed = createInput.safeParse(input);
   if (!parsed.success) throw invalid(parsed.error.issues);
   const args = parsed.data;
   const productType = args.productType ?? null;
-  const id = randomUUID();
+  const id = placement.id ?? randomUUID();
   await withDbErrors(() =>
     scope.db.transaction().execute(async (trx) => {
       const handleValue = args.handle ?? (await freeHandle(trx, scope, 'product', handleFrom(args.title)));

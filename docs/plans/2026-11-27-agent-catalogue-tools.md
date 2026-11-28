@@ -1,6 +1,6 @@
 ---
 type: plan
-status: decided
+status: in-progress
 date: 2026-11-27
 title: "Agent catalogue tools, and the shop catalogue per project (site)"
 summary: "MCP tools on the Lumitra Sites agent endpoint that read and write a shop catalogue (products, variants, options, prices in whole cents, tax class, stock through the stock ledger, collections) through the repository functions the editor uses, with the editor's access rule and the company, tenant group and site verified from the key on every call. Decided by Marlin on 2026-11-28: the whole catalogue per project (site) instead of per company, accepting the costs laid out here (migration of the existing company catalogue and the test companies, Books and Stripe staying per company); stock shared between two sites is out of scope until a real customer needs it. Build order: the read tools first, then the per-project scope change and the write tools; the production run of the catalogue migration needs Marlin's one-line yes."
@@ -231,9 +231,12 @@ catalogue's own codes in lower case (`not_found`, `duplicate_handle`, `duplicate
 1. **Done (#524)**: the operations layer with the verification above, the two read tools (`list_products`,
    `get_product`), the tool list test, the server instructions and the plugin README, unit tests and an
    integration test through the MCP route.
-2. **Per project (decided 2026-11-28)**: 2a the migration, the assignment with its dry run, the storefront read;
-   2b site deletion, the editor's catalogue in the project and the Books picker grouped by site.
-3. **Writes**, scoped to the verified site, with the audit table.
+2. **Done: per project (decided 2026-11-28)**: 2a the migration, the assignment with its dry run, the storefront
+   read (#537); 2b site deletion (#547), the editor's catalogue in the project (#549) and the Books picker grouped
+   by site (#550). Migration 033 and the assignment are on production (release 6, Marlin's yes).
+3. **Writes**, scoped to the verified site, with the audit table, cut in two branches: **3a** the audit table and
+   the product writes (`create_product`, `update_product`, `set_product_options`, `update_variant`); **3b** the
+   stock writes (`adjust_stock`, `set_stock`) and the full create-to-stock proof.
 4. **Collections**, then a product list bound to a collection on published pages.
 
 ### Slice 2a: how the assignment works (decided here, say so if you disagree)
@@ -358,6 +361,36 @@ another company's and siteless rows unchanged) and the delete route's unit tests
   retired) keeps its items under "A site no longer listed", so nothing is hidden. With one group only, no heading shows.
 - **The arrows walk the grouped order**, so the highlighted item is always the one Enter picks. The 50-item cap stays on
   the title order; typing narrows, as before.
+
+### Slice 3a: how agent writes work (decided here, say so if you disagree)
+
+- **The site gate is strict: a write reaches only the site's own products.** Before every write the operations layer
+  reads the product's placement (`productPlacement`, deleted rows included) and requires its main site to be the
+  verified site. A product of another site of the same company, a company item (no site, company assigned: Books
+  only) and an unknown or deleted id are all `not_found`, and nothing is written. Reads keep the wider rule
+  (`productOnSite`), so before a company is assigned an agent still SEES the products without a site on every site;
+  writing one is refused as `shared_catalogue`, because changing it through one site would change what every other
+  site of the company shows. Protects against an agent working on one site changing another site's shop. Every
+  production company but one (tenant group 01a17019, held, no catalogue) is assigned, so the refusal only meets
+  test and demo data.
+- **Create is idempotent by its derived id** (decision 4): `createProduct` takes an optional id; the operations
+  layer derives it from (company, actor kind and id, idempotency key) by SHA-256, shaped as a version 8 UUID. A
+  repeat that finds the row with the same title, kind and site answers it with `replayed: true` and applies the
+  extra fields again (completing a first call that failed between the create and the fields); anything else (another
+  title, kind or site, or a deleted row) is `idempotency_key_reused`. Two calls at once meet the primary key and the
+  loser answers the winner's row as a replay.
+- **The fields an agent sets are the plan's list**: no rich-text format, no discount, no images (an image id stays
+  the editor's until the photo import has its own line). Every field is validated (`checkProductUpdate`) before the
+  product is created, so a refused field leaves no half-made product.
+- **Audit**: `catalog_operation_audits` (public schema, Prisma), one row per write call that changed something:
+  company, workspace, tenant group, main site, actor (key id and its non-secret extra ids and label), tool, product
+  and variant ids. No row for a refusal, none for a replay that changed nothing. Written after the commit; a failure
+  is logged and never undoes the write (the site operations' rule). Erased with the company's sites and workspaces
+  (`erasure/public.ts`); `rollback.sql` beside the migration for the operator.
+- **Writes count against the key's write budget** (one write of a key at a time, the site writes' limiter).
+- **A person's yes before publishing or changing a live price**: still Marlin's (see "Live shop changes"); the
+  question went to the coordinator on 2026-11-28 with the default "no extra step". The agent instructions tell an
+  agent to make products as drafts and publish only when the person asks.
 
 ## Proof
 

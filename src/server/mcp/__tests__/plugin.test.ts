@@ -51,6 +51,8 @@ const NON_TOOL_WORDS = new Set([
   // answer and argument fields
   'siteId', 'pageId', 'expectedVersion', 'version', 'nextCursor', 'retryAfterSec', 'ref', 'alt', 'approvalId', 'approvalUrl',
   'approvalRequired', 'approvalPending', 'declined', 'summary', 'replace',
+  // the catalogue write tools' idempotency key (src/server/mcp/catalogTools.ts)
+  'idempotencyKey',
   // site branches: answer and argument fields, and refusals (src/server/siteOps/branches.ts, src/server/mcp/tools.ts)
   'branchId', 'token', 'upToDate', 'mergeable', 'conflicts', 'answers', 'fingerprint', 'pick', 'previewUrl', 'reviewUrl',
   'branch_conflicts', 'branch_review_stale', 'branch_closed', 'branch_behind_main',
@@ -79,7 +81,7 @@ describe('the plugin names the tools the server has', () => {
     const section = README.split('## Tools')[1].split('\n## ')[0].split('### Branch tools')[0];
     const listed = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
     expect(listed).toEqual(BASE_TOOL_NAMES);
-    expect(listed).toHaveLength(16);
+    expect(listed).toHaveLength(20);
   });
 
   it('the README branch tool table lists exactly the tools a company with branches is offered on top, in the same order', () => {
