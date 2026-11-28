@@ -432,7 +432,11 @@ describe.each(ENGINES)('in %s', (_name, engine) => {
 
   it('Live off releases the context and leaves the box as it was', async () => {
     await open();
-    const before = await page.evaluate(() => (document.querySelector('[data-viewport-content-id] [data-inner-component-id="fxa"]') as HTMLElement).getAttribute('style'));
+    const style = () => page.evaluate(() => (document.querySelector('[data-viewport-content-id] [data-inner-component-id="fxa"]') as HTMLElement).getAttribute('style'));
+    // A box holds its still frame (a stacking context and a position, src/lib/fxScene/box.ts) only once the browser
+    // has reported it on screen, some time after it is placed: "as it was" is read after that, on both sides of Live.
+    await stillsSettled(2);
+    const before = await style();
     await editor((api) => api.startFxLive('fxa', 0));
     await waitLive();
     await editor((api) => api.stopFxLive());
@@ -440,7 +444,12 @@ describe.each(ENGINES)('in %s', (_name, engine) => {
     await expect.poll(liveContexts, { timeout: 60_000 }).toBe(0);
     expect(await page.locator('[data-fc-fx-layer]').count()).toBe(0);
     expect(await status()).toBe('idle');
-    expect(await page.evaluate(() => (document.querySelector('[data-viewport-content-id] [data-inner-component-id="fxa"]') as HTMLElement).getAttribute('style'))).toBe(before);
+    await stillsSettled(2);
+    expect(await style()).toBe(before);
+    // The still holds the box the same way Live did, so it would hide a hold Live never gave back. With the still
+    // gone too (a refused scene), nothing holds the box: its style is the authored one and the canvas's pointer-events.
+    await editor((api, arg) => api.setFx('fxa', arg), { version: 99 });
+    await expect.poll(style, { timeout: 30_000 }).toBe('width: 100%; height: 240px; background: rgb(0, 0, 255); pointer-events: auto;');
     expect(crashes).toEqual([]);
   });
 
