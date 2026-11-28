@@ -28,7 +28,17 @@ import { SiteNotFoundError } from '@/server/sites';
 
 import type { CatalogOpsDeps } from '..';
 import { recordCatalogWrite } from '../audit';
-import { createSiteProduct, idempotentProductId, setSiteProductOptions, updateSiteProduct, updateSiteVariant, withStoredIds } from '../writes';
+import {
+  adjustSiteStock,
+  createSiteProduct,
+  idempotentProductId,
+  setSiteProductOptions,
+  setSiteStock,
+  stockRequestId,
+  updateSiteProduct,
+  updateSiteVariant,
+  withStoredIds,
+} from '../writes';
 
 const COMPANY = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
 const OTHER_COMPANY = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c';
@@ -70,6 +80,8 @@ describe('the checks before a catalogue write', () => {
       await updateSiteProduct(viewer, { siteId: 's', productId: 'p', title: 'Ring' }, d),
       await setSiteProductOptions(viewer, { siteId: 's', productId: 'p', options: [] }, d),
       await updateSiteVariant(viewer, { siteId: 's', productId: 'p', variantId: 'v', price: 100 }, d),
+      await adjustSiteStock(viewer, { siteId: 's', productId: 'p', variantId: 'v', delta: 3, idempotencyKey: 'delivery-17' }, d),
+      await setSiteStock(viewer, { siteId: 's', productId: 'p', variantId: 'v', available: 3 }, d),
     ];
     for (const r of results) expect(r).toEqual({ ok: false, error: { code: 'forbidden', message: 'this caller may not editSite' } });
     expect(new Set(asked)).toEqual(new Set(['editSite']));
@@ -106,6 +118,17 @@ describe('idempotentProductId', () => {
     expect(idempotentProductId(caller(() => true), 'order-18')).not.toBe(a);
     expect(idempotentProductId(caller(() => true, OTHER_COMPANY), 'order-17')).not.toBe(a);
     expect(idempotentProductId(caller(() => true, COMPANY, 'key-2'), 'order-17')).not.toBe(a);
+  });
+});
+
+describe('stockRequestId', () => {
+  it('names the company and the actor and hashes the key, so two companies with one key string never share a ledger entry', () => {
+    const a = stockRequestId(caller(() => true), 'delivery-17');
+    expect(a).toMatch(new RegExp(`^agent:${COMPANY}:key-key-1:[0-9a-f]{64}$`));
+    expect(a).not.toContain('delivery-17');
+    expect(stockRequestId(caller(() => true), 'delivery-17')).toBe(a);
+    expect(stockRequestId(caller(() => true, OTHER_COMPANY), 'delivery-17')).not.toBe(a);
+    expect(stockRequestId(caller(() => true, COMPANY, 'key-2'), 'delivery-17')).not.toBe(a);
   });
 });
 

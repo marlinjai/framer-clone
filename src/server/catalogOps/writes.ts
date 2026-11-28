@@ -2,8 +2,9 @@ import 'server-only';
 
 // src/server/catalogOps/writes.ts
 //
-// The catalogue writes for agents (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slice 3a): create a
-// product, change its fields and status, set its options (the variant matrix) and change one variant. Each one
+// The catalogue writes for agents (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slices 3a and 3b): create a
+// product, change its fields and status, set its options (the variant matrix), change one variant, and move or set a
+// variant's stock through the stock ledger (decision 5). Each one
 // runs the checks of ./index.ts with `editSite` (a key acting as a workspace admin at most, so an owner or admin
 // key), then calls the repository function the editor's routes call, then writes one audit row (./audit.ts).
 //
@@ -37,6 +38,7 @@ import {
   type UpdateProductInput,
 } from '@/server/catalog/repository/products';
 import { setOptions, updateVariant, type VariantInput } from '@/server/catalog/repository/variants';
+import { adjustVariantStock, setVariantStock } from '@/server/catalog/repository/stock';
 import type { CatalogScope } from '@/server/catalog/scope';
 
 import { recordCatalogWrite, type CatalogAuditEntry } from './audit';
@@ -263,4 +265,45 @@ export async function updateSiteVariant(
     return written(site, await updateVariant(scope, productId, variantId, fields));
   });
   return audited(caller, result, { tool: 'update_variant', variantId });
+}
+
+// ---------- stock ----------
+
+/**
+ * The ledger request id of an agent's stock change (decision 5): the company, the actor and a hash of the caller's
+ * key. Request ids are unique per organisation (one schema holds several companies), so the company in it keeps one
+ * company's key from colliding with, or silently swallowing, another company's movement.
+ */
+export function stockRequestId(caller: SiteOpsCaller, idempotencyKey: string): string {
+  const hash = createHash('sha256').update(idempotencyKey).digest('hex');
+  return `agent:${caller.companyId}:${caller.actor.kind}-${caller.actor.id}:${hash}`;
+}
+
+/** Move a variant's stock by `delta` units, idempotently by the caller's key (a repeat books nothing again). */
+export async function adjustSiteStock(
+  caller: SiteOpsCaller,
+  input: { siteId: string; productId: string; variantId: string; delta: number; idempotencyKey: string },
+  deps: CatalogOpsDeps = {},
+): Promise<CatalogOpsResult<CatalogWriteValue & { replayed: boolean }>> {
+  const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
+    await productOfSite(scope, input.productId, site);
+    const moved = await adjustVariantStock(scope, input.productId, input.variantId, input.delta, stockRequestId(caller, input.idempotencyKey));
+    return { siteId: site, product: productView(moved.product), replayed: moved.replayed, wrote: !moved.replayed };
+  });
+  return (await audited(caller, result, { tool: 'adjust_stock', variantId: input.variantId })) as CatalogOpsResult<
+    CatalogWriteValue & { replayed: boolean }
+  >;
+}
+
+/** Set a variant's available stock to `available` units (declarative: a repeat changes nothing). */
+export async function setSiteStock(
+  caller: SiteOpsCaller,
+  input: { siteId: string; productId: string; variantId: string; available: number },
+  deps: CatalogOpsDeps = {},
+): Promise<CatalogOpsResult<CatalogWriteValue>> {
+  const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
+    await productOfSite(scope, input.productId, site);
+    return written(site, await setVariantStock(scope, input.productId, input.variantId, input.available));
+  });
+  return audited(caller, result, { tool: 'set_stock', variantId: input.variantId });
 }

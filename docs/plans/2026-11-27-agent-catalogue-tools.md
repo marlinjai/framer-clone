@@ -396,6 +396,24 @@ another company's and siteless rows unchanged) and the delete route's unit tests
   question went to the coordinator on 2026-11-28 with the default "no extra step". The agent instructions tell an
   agent to make products as drafts and publish only when the person asks.
 
+### Slice 3b: stock writes (decided here, say so if you disagree)
+
+- **`adjust_stock` is a new repository function, not ledger code in the operations layer**: `adjustVariantStock` in
+  `src/server/catalog/repository/stock.ts` shares `setVariantStock`'s preparation (the variant must track stock and
+  have a SKU, its inventory item and the default location's level are created when missing, every level of the item
+  is locked in id order) and books one `adjust` movement under the caller's request id.
+- **The replay check reads the ledger after the locks**: a movement already under the request id is a replay
+  (`replayed: true`, nothing booked) only when it is an `adjust` of the same signed quantity for the same variant;
+  anything else is `idempotency_key_reused` (409), never the ledger's silent no-op. A concurrent insert of the same
+  request id (`DuplicateRequestError`, now exported) is read back and judged the same way.
+- **Request id** `agent:<company>:<actor kind>-<actor id>:<sha256 of the key>`: the company keeps two companies of one
+  tenant group (one ledger table) apart; the key itself is never stored. Proven: company B with company A's key string
+  gets its own movement; a mutation without the company fails the test.
+- **Limits**: a delta of zero is `invalid_input`; the available stock cannot go below zero (`invalid_input`, a
+  sentence with the units available) nor above the catalogue's maximum; below what open orders reserved is
+  `stock_below_reserved`, as in the editor. `set_stock` is the editor's declarative "set available to N".
+- **Audit**: one row per booked change (`adjust_stock`, `set_stock`, with the variant id); none for a replay.
+
 ## Proof
 
 Integration tests through the real MCP route (`/api/mcp`) and the real key verification, on a throwaway database

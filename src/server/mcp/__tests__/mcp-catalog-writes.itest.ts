@@ -1,6 +1,6 @@
 // src/server/mcp/__tests__/mcp-catalog-writes.itest.ts
 //
-// The catalogue write tools of the MCP endpoint (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slice 3a)
+// The catalogue write tools of the MCP endpoint (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slices 3a and 3b)
 // against a REAL Postgres, through the REAL route (src/app/api/mcp/route.ts), the REAL key verification and two
 // REAL provisioned shop schemas, written as the low-privilege commerce role. The outside services are mocked as in
 // mcp-catalog.itest.ts, whose setup this file follows.
@@ -15,6 +15,10 @@
 //   - a branch id creates in its main site's catalogue;
 //   - the site gate: a product of another site of the same company is not_found, a product shared by every site of
 //     a company not yet assigned is shared_catalogue, a company item of an assigned company is not_found;
+//   - stock (3b): set_stock and adjust_stock book through the ledger (one movement each, the company in the
+//     request id); the same adjust again books nothing (replayed), the same key with another delta is refused,
+//     two companies of one tenant group with the same key string each get their own movement, an untracked
+//     variant and a change below zero are refused, and nothing is booked on a refusal;
 //   - refusals write nothing (product rows and audit rows counted): another company of the same tenant group,
 //     a company of another tenant group, a key whose company role is member.
 // All data is synthetic. Runs only under `pnpm test:integration` (Docker Postgres).
@@ -333,6 +337,62 @@ describe('catalogue write tools through the MCP endpoint', () => {
     expect((await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: made.product.id, status: 'published' })).product.status).toBe('published');
   });
 
+  it('stock: set and adjust book through the ledger, a repeat books nothing, a reused key or a change below zero is refused', async () => {
+    const product = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product;
+    const variant = product.variants.find((v: { sku: string | null }) => v.sku === `RING-54-${tag}`);
+    const movements = () =>
+      env.appDb
+        .selectFrom('stock_movement')
+        .select(['quantity', 'request_id', 'ref_id'])
+        .where('ref_id', '=', variant.id)
+        .orderBy('created_at')
+        .execute();
+    const stockOf = (p: { variants: Array<{ id: string; stock: number | null }> }) => p.variants.find((v) => v.id === variant.id)?.stock;
+
+    expect(stockOf((await ok(KEY_A, 'set_stock', { siteId: shopSite, productId: ring, variantId: variant.id, available: 5 })).product)).toBe(5);
+    const audits = await auditCount(COMPANY_A);
+    const delivery = await ok(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 3, idempotencyKey: 'delivery-0017' });
+    expect(delivery).toMatchObject({ replayed: false });
+    expect(stockOf(delivery.product)).toBe(8);
+    expect(await auditCount(COMPANY_A)).toBe(audits + 1);
+    const booked = await movements();
+    expect(booked.map((m) => Number(m.quantity))).toEqual([5, 3]);
+    expect(booked[1].request_id).toMatch(new RegExp(`^agent:${COMPANY_A}:key-catw-key-a:[0-9a-f]{64}$`));
+
+    // The same call again books nothing; the same key with another delta is refused and books nothing.
+    const again = await ok(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 3, idempotencyKey: 'delivery-0017' });
+    expect(again).toMatchObject({ replayed: true });
+    expect(stockOf(again.product)).toBe(8);
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: -1, idempotencyKey: 'delivery-0017' })).toMatchObject({
+      code: 'idempotency_key_reused',
+    });
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: -9, idempotencyKey: 'breakage-0001' })).toMatchObject({
+      code: 'invalid_input',
+    });
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 0, idempotencyKey: 'nothing-0001' })).toMatchObject({
+      code: 'invalid_input',
+    });
+    expect((await movements()).length).toBe(2);
+    expect(await auditCount(COMPANY_A)).toBe(audits + 1);
+
+    // An untracked variant (a service) has no stock to move.
+    const service = (await ok(KEY_A, 'list_products', { siteId: shopSite, q: 'sizing' })).items[0];
+    const serviceVariant = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: service.id })).product.variants[0].id;
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: service.id, variantId: serviceVariant, delta: 1, idempotencyKey: 'service-0001' })).toMatchObject({
+      code: 'stock_not_tracked',
+    });
+    // Another site's gate holds for stock too.
+    expect(await refusal(KEY_A, 'set_stock', { siteId: popupSite, productId: ring, variantId: variant.id, available: 1 })).toMatchObject({ code: 'not_found' });
+
+    // Company B (same schema, so the same ledger table) uses the same key string on its own product: its own movement.
+    const bProduct = (await ok(KEY_B, 'create_product', { siteId: siteOfB, idempotencyKey: 'b-bangle-01', title: 'B Bangle', price: 900 })).product;
+    const bVariant = bProduct.variants[0];
+    const bMoved = await ok(KEY_B, 'adjust_stock', { siteId: siteOfB, productId: bProduct.id, variantId: bVariant.id, delta: 4, idempotencyKey: 'delivery-0017' });
+    expect(bMoved).toMatchObject({ replayed: false });
+    expect(bMoved.product.variants[0].stock).toBe(4);
+    expect(stockOf((await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product)).toBe(8);
+  });
+
   it('another company, another tenant group and a member key change nothing and leave no audit row', async () => {
     const ring = await shopRing('authz-0001');
     const rowsA = await productRows(env.appDb, COMPANY_A);
@@ -346,9 +406,12 @@ describe('catalogue write tools through the MCP endpoint', () => {
     // A member of company A.
     expect(await refusal(KEY_MEMBER, 'create_product', { siteId: shopSite, idempotencyKey: 'member-0001', title: 'Planted' })).toMatchObject({ code: 'forbidden' });
     expect(await refusal(KEY_MEMBER, 'update_product', { siteId: shopSite, productId: ring, title: 'Taken' })).toMatchObject({ code: 'forbidden' });
+    const ringVariant = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product.variants[0].id;
+    expect(await refusal(KEY_MEMBER, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: ringVariant, delta: 5, idempotencyKey: 'member-0002' })).toMatchObject({ code: 'forbidden' });
+    expect(await refusal(KEY_B, 'set_stock', { siteId: siteOfB, productId: ring, variantId: ringVariant, available: 0 })).toMatchObject({ code: 'not_found' });
     expect(await productRows(env.appDb, COMPANY_A)).toEqual(rowsA);
     expect(await auditCount(COMPANY_A)).toBe(auditsA);
-    expect(await auditCount(COMPANY_B)).toBe(0);
-    expect((await productRows(env.appDb, COMPANY_B)).length).toBe(0);
+    // Company B's own products (made in the stock test) are its only rows: nothing of A's became B's.
+    expect((await productRows(env.appDb, COMPANY_B)).every((r) => r.site_id === siteOfB)).toBe(true);
   });
 });

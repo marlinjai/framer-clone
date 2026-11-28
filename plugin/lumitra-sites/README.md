@@ -40,6 +40,8 @@ It ships five components, discovered at the fixed locations the spec defines:
 | `update_product` | Changes a product's fields or status (draft, published, archived). Only the site's own products. |
 | `set_product_options` | Sets a product's options (at most three) and so its variants; values named as before keep their prices, stock and SKUs. |
 | `update_variant` | Changes one variant's SKU, barcode, price, compare-at price, stock tracking or backorder. |
+| `adjust_stock` | Books a stock change for one variant (units in or out) in the stock ledger. Needs your own `idempotencyKey`; a repeat books nothing again. |
+| `set_stock` | Sets one variant's available stock to a count, as after a stocktake. |
 
 ### Branch tools
 

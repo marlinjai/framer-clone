@@ -3,7 +3,7 @@ import 'server-only';
 // src/server/mcp/catalogTools.ts
 //
 // The catalogue tools of the Lumitra Sites MCP endpoint (plan docs/plans/2026-11-27-agent-catalogue-tools.md:
-// the reads of slice 1, the product writes of slice 3a). Each tool is one catalogue operation (src/server/catalogOps), run as the verified key's
+// the reads of slice 1, the product writes of slice 3a, the stock writes of slice 3b). Each tool is one catalogue operation (src/server/catalogOps), run as the verified key's
 // caller, so the endpoint has no catalogue path of its own: the access checks, the site lookup and the
 // company scope all come from the library.
 //
@@ -19,8 +19,10 @@ import { z } from 'zod';
 import { MAX_SEARCH_LENGTH } from '@/server/catalog/repository/products';
 import { getSiteProduct, listSiteProducts, type CatalogOpsResult, type CatalogOpsDeps } from '@/server/catalogOps';
 import {
+  adjustSiteStock,
   createSiteProduct,
   setSiteProductOptions,
+  setSiteStock,
   updateSiteProduct,
   updateSiteVariant,
   type AgentOptionInput,
@@ -153,6 +155,31 @@ const variantArgs = z
   })
   .refine((a) => Object.keys(a).some((k) => !['siteId', 'productId', 'variantId'].includes(k)), { message: 'name at least one field to change' });
 
+const adjustArgs = z.strictObject({
+  siteId,
+  productId,
+  variantId,
+  delta: z
+    .number()
+    .int()
+    .min(-1_000_000_000)
+    .max(1_000_000_000)
+    .describe('Units in (positive, for example a delivery of 12) or out (negative, for example -2 broken); never 0.'),
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(8)
+    .max(200)
+    .describe('Your own unique key for this stock change, for example a UUID or the delivery note number. Repeating the call with the same key books nothing again.'),
+});
+
+const setStockArgs = z.strictObject({
+  siteId,
+  productId,
+  variantId,
+  available: z.number().int().min(0).max(1_000_000_000).describe('The units available to sell after the change (a count, not a change).'),
+});
+
 const WRITE_ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
 
 /** The catalogue tools, with tools.ts's helpers. */
@@ -218,7 +245,7 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
       name: 'update_variant',
       title: 'Change a product variant',
       description:
-        "Changes one variant of a product: SKU, barcode, price and compare-at price in whole cents, whether stock is tracked, whether it may be sold out of stock. Only the fields named change. Stock levels themselves are changed by a person in the editor for now.",
+        "Changes one variant of a product: SKU, barcode, price and compare-at price in whole cents, whether stock is tracked, whether it may be sold out of stock. Only the fields named change. Stock levels are changed with adjust_stock or set_stock.",
       args: variantArgs,
       annotations: { ...WRITE_ANNOTATIONS, idempotentHint: true },
       run: (ctx, args) =>
@@ -226,6 +253,26 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
           const a = args as Parameters<typeof updateSiteVariant>[1];
           return answer(await updateSiteVariant(ctx.caller, a, catalogDeps(ctx)));
         }),
+    },
+    {
+      name: 'adjust_stock',
+      title: "Move a variant's stock",
+      description:
+        "Books a stock change for one variant that tracks stock: delta units in (positive) or out (negative), recorded in the stock ledger at the shop's main stock location. Use it for deliveries, breakage or a counted difference. Requires your own idempotencyKey: repeating the call with the same key books nothing again (replayed true); the same key with another delta or variant is refused. The available stock cannot go below zero, nor below what open orders have reserved (stock_below_reserved).",
+      args: adjustArgs,
+      annotations: { ...WRITE_ANNOTATIONS, idempotentHint: true },
+      run: (ctx, args) =>
+        kit.write(ctx, async () => answer(await adjustSiteStock(ctx.caller, args as z.infer<typeof adjustArgs>, catalogDeps(ctx)))),
+    },
+    {
+      name: 'set_stock',
+      title: "Set a variant's stock",
+      description:
+        "Sets one variant's available stock to a count, as the editor's stock cell does: the difference is booked in the stock ledger. Use it after a stocktake; use adjust_stock for deliveries and other changes. The variant must track stock and have a SKU. Cannot go below what open orders have reserved (stock_below_reserved).",
+      args: setStockArgs,
+      annotations: { ...WRITE_ANNOTATIONS, idempotentHint: true },
+      run: (ctx, args) =>
+        kit.write(ctx, async () => answer(await setSiteStock(ctx.caller, args as z.infer<typeof setStockArgs>, catalogDeps(ctx)))),
     },
   ];
   return defs as ToolDef[];
