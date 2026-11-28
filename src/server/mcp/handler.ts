@@ -43,6 +43,8 @@ import {
   IMAGE_RATE,
   listedTools,
   offersBranches,
+  offersCustomCode,
+  type ToolOffers,
   PLAN_RATE,
   READ_RATE,
   runTool,
@@ -230,6 +232,8 @@ export function createMcpHandler(deps: McpDeps) {
 
   /** Whether this key's company has site branches switched on: only then do the branch tools exist for it. */
   const withBranches = (key: VerifiedKey): boolean => offersBranches({ caller: keyCaller(key), deps: deps.siteOps ?? {} });
+  /** What this key is offered beyond the base tools: branches for its company, custom code on this server (D120). */
+  const offers = (key: VerifiedKey): ToolOffers => ({ branches: withBranches(key), customCode: offersCustomCode(deps.siteOps ?? {}) });
 
   function initialize(id: JsonRpcId, params: Record<string, unknown>, fingerprint: string, key: VerifiedKey) {
     const asked = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
@@ -267,10 +271,10 @@ export function createMcpHandler(deps: McpDeps) {
       case 'ping':
         return notification ? null : { reply: rpcResult(id, {}) };
       case 'tools/list':
-        return notification ? null : { reply: rpcResult(id, { tools: listedTools(withBranches(key)) }) };
+        return notification ? null : { reply: rpcResult(id, { tools: listedTools(offers(key)) }) };
       case 'tools/call': {
         if (notification) return null;
-        const tool = findTool(params.name, withBranches(key));
+        const tool = findTool(params.name, offers(key));
         if (!tool) return { reply: rpcError(id, INVALID_PARAMS, `unknown tool: ${redactSecrets(String(params.name)).slice(0, ECHO_MAX)}`) };
         const result = await runReported(tool, params.arguments, context(request.signal, key, session), key);
         return { reply: rpcResult(id, result) };
@@ -294,7 +298,7 @@ export function createMcpHandler(deps: McpDeps) {
     const encoder = new TextEncoder();
     const id = message.id ?? null;
     const params = message.params ?? {};
-    const tool = findTool(params.name, withBranches(key))!;
+    const tool = findTool(params.name, offers(key))!;
     const cancelled = new AbortController();
     const signal = AbortSignal.any([request.signal, cancelled.signal]);
     const stream = new ReadableStream<Uint8Array>({
@@ -375,7 +379,7 @@ export function createMcpHandler(deps: McpDeps) {
     // A single confirming tool call from a client with a dialog: answered as a stream.
     const acceptsStream = (request.headers.get('accept') ?? '').includes('text/event-stream');
     if (!batch && acceptsStream && isRequest(parsed) && parsed.method === 'tools/call' && parsed.id !== undefined && session?.elicitation) {
-      const tool = findTool(parsed.params?.name, withBranches(verified));
+      const tool = findTool(parsed.params?.name, offers(verified));
       if (tool?.confirms) return streamedCall(request, verified, parsed, fingerprint, session);
     }
 

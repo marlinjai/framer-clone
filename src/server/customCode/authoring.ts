@@ -15,7 +15,8 @@ import 'server-only';
 //   5. the site's writes of the last hour (D106) and its live code (D107) are counted, and its blobs
 //      that nothing names and are older than 7 days are pruned (D4, D113), with the same reading of
 //      what is named (src/server/customCode/named.ts);
-//   6. the blob and its `blob-write` audit line are written.
+//   6. the blob and its `blob-write` audit line are written (`proposal-accept` for Accept of a proposal, D125, whose
+//      node must name that proposal and whose row must still hold the code, read under the same lock).
 // Every refusal comes back as a CustomCodeRefusal with its reason; nothing is swallowed, and an
 // unexpected database error is thrown to the route, which answers 500.
 //
@@ -28,6 +29,7 @@ import { allNamed, bytesOfBlobs, liveCustomCodeBytes, namedHashes, pruneUnnamedB
 import { hasCustomCode, parseCustomCode } from '@/lib/customCode/customCode';
 import { REVISIONS_KEPT } from '@/server/sites/repository';
 import { readOperatorDisable } from '@/server/customCode/takedown';
+import { proposalHolds } from '@/server/customCode/proposals';
 import {
   CUSTOM_CODE_WRITES_PER_HOUR,
   declarationStateRefusal,
@@ -51,6 +53,11 @@ export interface CustomCodeWriteInput {
   code: CheckedCustomCode;
   /** The hash the node named before, when it named one: left out of the budget unless a kept revision names it (D107). */
   replaces?: string;
+  /**
+   * Accept of this proposal (D125): `code` is the row's, read by the route; the stored node must name exactly this
+   * proposal, the row must still hold that code, and the audit line is `proposal-accept`. Never with `replaces`.
+   */
+  proposal?: string;
 }
 
 export type CustomCodeWriteResult =
@@ -180,21 +187,38 @@ export async function writeCustomCodeBlob(
           } as const;
         }
       }
+      // D125: Accept names the proposal the saved node names, and the row still holds the code the person read.
+      if (input.proposal !== undefined) {
+        const stored = parseCustomCode((node.props as Record<string, unknown>).customCode);
+        if (input.replaces !== undefined || !stored.ok || stored.value.kind !== 'proposal' || stored.value.proposal !== input.proposal) {
+          return {
+            ok: false,
+            refusal: refusal('proposal_mismatch', 'The saved page shows another proposal, or none, in this block. Reload the editor so it shows the block as saved, then accept again.'),
+          } as const;
+        }
+        const holds = await proposalHolds(tx, input.siteId, input.proposal, code);
+        if (holds === 'gone') {
+          return { ok: false, refusal: refusal('proposal_not_found', 'This proposal no longer exists. Remove the block, or start an empty block in its place.') } as const;
+        }
+        if (holds === 'changed') {
+          return { ok: false, refusal: refusal('proposal_changed', 'The proposed code changed since you read it, for example because personal data was erased from it. Read it again, then accept.') } as const;
+        }
+      }
       const stateProblem = declarationStateRefusal(declaration, reachOf(roots, input.nodeId));
       if (stateProblem) return { ok: false, refusal: stateProblem } as const;
 
-      // D105: the same code is not a new write.
+      // D105: the same code is not a new write. Accept of stored code still records who accepted it (below), counted.
       const existing = await tx.customCodeBlob.findUnique({
         where: { siteId_sha256: { siteId: input.siteId, sha256 } },
         select: { sha256: true },
       });
-      if (existing) return { ok: true, sha256, created: false } as const;
+      if (existing && input.proposal === undefined) return { ok: true, sha256, created: false } as const;
 
-      // D106: thirty writes an hour, counted from the audit table under the lock.
+      // D106: thirty writes an hour, counted from the audit table under the lock; Accept counts too (D125).
       const at = now();
       const since = new Date(at.getTime() - HOUR_MS);
       const recent = await tx.customCodeAudit.findMany({
-        where: { siteId: input.siteId, action: 'blob-write', createdAt: { gt: since } },
+        where: { siteId: input.siteId, action: { in: ['blob-write', 'proposal-accept'] }, createdAt: { gt: since } },
         select: { createdAt: true },
         orderBy: { createdAt: 'asc' },
       });
@@ -209,6 +233,11 @@ export async function writeCustomCodeBlob(
             { retryAfterSeconds },
           ),
         } as const;
+      }
+
+      if (existing) {
+        await tx.customCodeAudit.create({ data: acceptLine(input, sha256, code.bytes, at) });
+        return { ok: true, sha256, created: false } as const;
       }
 
       // D4 and D113: what nothing names any more goes first, so a site that writes and never saves cannot pile up
@@ -245,6 +274,10 @@ export async function writeCustomCodeBlob(
         skipDuplicates: true,
       });
       if (written.count === 0) return { ok: true, sha256, created: false } as const;
+      if (input.proposal !== undefined) {
+        await tx.customCodeAudit.create({ data: acceptLine(input, sha256, code.bytes, at) });
+        return { ok: true, sha256, created: true } as const;
+      }
       await tx.customCodeAudit.create({
         data: {
           siteId: input.siteId,
@@ -267,6 +300,20 @@ export async function writeCustomCodeBlob(
     },
     { maxWait: 5_000, timeout: 15_000 },
   );
+}
+
+/** The `proposal-accept` audit line (D125): who accepted which proposal into which hash, ids and a size, never code. */
+function acceptLine(input: CustomCodeWriteInput, sha256: string, bytes: number, at: Date): Prisma.CustomCodeAuditUncheckedCreateInput {
+  return {
+    siteId: input.siteId,
+    workspaceId: input.workspaceId,
+    tenantGroupId: input.tenantGroupId,
+    actor: input.actor,
+    action: 'proposal-accept',
+    sha256,
+    detail: { proposal: input.proposal ?? null, pageId: input.pageId, nodeId: input.nodeId, bytes },
+    createdAt: at,
+  };
 }
 
 /** What the editor reads about the site's custom code (the route's status read). */

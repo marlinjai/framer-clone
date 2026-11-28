@@ -27,6 +27,7 @@ import { z } from 'zod';
 import { INPUT_TYPES } from '@/lib/components/inputs';
 import {
   applyBatch,
+  proposeCustomCode,
   checkPlanAnchor,
   createSite,
   describeVocabulary,
@@ -59,7 +60,9 @@ import {
   type BranchOpsResult,
 } from '@/server/siteOps/branches';
 import { BRANCH_NAME_MAX_LENGTH, MAX_OPEN_BRANCHES_PER_SITE } from '@/lib/sites/branches';
-import { MAX_BATCH_OPS, MAX_INSERT_NODES, type SiteOpsAction, type SiteOpsCaller, type SiteOpsError, type SiteOpsResult } from '@/lib/siteOps/types';
+import { MAX_BATCH_OPS, MAX_INSERT_NODES, MAX_PROPOSAL_CHARACTERS, type SiteOpsAction, type SiteOpsCaller, type SiteOpsError, type SiteOpsResult } from '@/lib/siteOps/types';
+import { BOX_LIMITS } from '@/lib/customCode/contract';
+import { isCustomCodeAvailable } from '@/lib/customCode/authoring';
 import { OUTLINE_DEFAULT_CHARS, OUTLINE_MAX_CHARS } from '@/lib/siteOps/read';
 import { GENERATION_LIMITS } from '@/lib/ai/pageGen/schema';
 import { PAGE_GEN_MODELS } from '@/lib/ai/pageGen/protocol';
@@ -127,6 +130,11 @@ export interface ToolDef<S extends z.ZodType = z.ZodType> {
    * whose company has branches switched on (SITE_BRANCHES_COMPANIES). For every other key it does not exist.
    */
   branches?: boolean;
+  /**
+   * A custom code tool (docs/plans/2026-11-02-sandboxed-custom-code.md, D120): listed and callable only while this
+   * server offers custom code (CUSTOM_CODE_AVAILABLE). Elsewhere it does not exist, like the rest of custom code.
+   */
+  customCode?: boolean;
   /** Overrides parts of the generated JSON Schema (apply_batch's operations). */
   schemaPatch?: (schema: JsonSchema) => JsonSchema;
   run: (ctx: ToolContext, args: z.infer<S>) => Promise<ToolResult>;
@@ -683,6 +691,30 @@ export const TOOLS: ToolDef[] = [
       limited(ctx.limits.writes, ctx, 'write', async () => fromResult(await applyBatch(ctx.caller, args, ctx.deps))),
   }),
   define({
+    name: 'propose_custom_code',
+    title: 'Propose custom code',
+    description: [
+      'Propose custom code (a sandboxed HTML document with its own scripts and styles) as a new block on a page. Use this ONLY when the person asked for custom code in so many words: build everything else from the site\'s own elements with apply_batch.',
+      'The block shows its fallback text on the page, and nothing of the code runs, until a person who may manage custom code reads it in the editor\'s custom code panel and presses Accept. You cannot accept it, and no other tool writes custom code.',
+      `The code runs in a sandboxed frame with no network and no cookies, at most ${BOX_LIMITS.documentBytes / 1024} KB of code and declaration together. title (1 to 200 visible characters) is what a screen reader announces for the frame.`,
+      'declaration names the page state the frame reads and writes ({ reads, writes, emits, sizing: "fixed" | "content", interactive }); leave it out for a block that uses no page state.',
+      'Answers the new `version`, the block\'s nodeId and the proposalId. Refusals write nothing: site_changed (read again and retry on currentVersion), or custom_code_refused with its reason, such as custom_code_off when the site\'s custom code is not switched on (only a person switches it on) or proposal_limit when the site holds the most proposals allowed.',
+    ].join(' '),
+    args: z.strictObject({
+      siteId,
+      expectedVersion,
+      pageId,
+      parentId: z.string().trim().min(1).max(200).optional().describe('The container the block goes into, from get_page; the page root when absent.'),
+      index: z.number().int().min(0).optional().describe('Position among the parent\'s children; appended when absent.'),
+      title: z.string().max(400).describe('What a screen reader announces for the frame.'),
+      document: z.string().min(1).max(MAX_PROPOSAL_CHARACTERS).describe('The whole HTML document of the block, scripts and styles inline.'),
+      declaration: z.record(z.string(), z.unknown()).optional().describe('The page state it reads, writes and emits, its sizing and whether it takes pointer input.'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    customCode: true,
+    run: (ctx, args) => limited(ctx.limits.writes, ctx, 'write', async () => fromResult(await proposeCustomCode(ctx.caller, args, ctx.deps))),
+  }),
+  define({
     name: 'announce_sections',
     title: 'Announce sections',
     description: [
@@ -1161,13 +1193,26 @@ const listed = (def: ToolDef): ListedTool => ({
 });
 
 /** The tools every key is offered. */
-export const LISTED_TOOLS: ListedTool[] = TOOLS.filter((def) => !def.branches).map(listed);
+export const LISTED_TOOLS: ListedTool[] = TOOLS.filter((def) => !def.branches && !def.customCode).map(listed);
+/** The custom code tools, offered on top while this server offers custom code. */
+export const LISTED_CUSTOM_CODE_TOOLS: ListedTool[] = TOOLS.filter((def) => def.customCode).map(listed);
 /** The site branches tools, offered on top to a key whose company has branches switched on. */
 export const LISTED_BRANCH_TOOLS: ListedTool[] = TOOLS.filter((def) => def.branches).map(listed);
 
-/** What tools/list answers a key: the branch tools only with branches on for its company. */
-export function listedTools(withBranches: boolean): ListedTool[] {
-  return withBranches ? [...LISTED_TOOLS, ...LISTED_BRANCH_TOOLS] : LISTED_TOOLS;
+/** What a key is offered beyond the base tools: branches for its company, custom code on this server. */
+export interface ToolOffers {
+  branches: boolean;
+  customCode: boolean;
+}
+
+/** What tools/list answers a key: the custom code tools only where offered, the branch tools only with branches on. */
+export function listedTools(offers: ToolOffers): ListedTool[] {
+  return [...LISTED_TOOLS, ...(offers.customCode ? LISTED_CUSTOM_CODE_TOOLS : []), ...(offers.branches ? LISTED_BRANCH_TOOLS : [])];
+}
+
+/** Whether this server offers custom code, so its tools exist (the editor's switch, D99; tests inject it). */
+export function offersCustomCode(deps: Pick<SiteOpsDeps, 'customCodeAvailable'>): boolean {
+  return deps.customCodeAvailable ?? isCustomCodeAvailable(process.env.CUSTOM_CODE_AVAILABLE);
 }
 
 /** Whether the key behind `ctx` is offered the branch tools. */
@@ -1175,10 +1220,10 @@ export function offersBranches(ctx: Pick<ToolContext, 'caller' | 'deps'>): boole
   return branchesEnabledFor(ctx.caller, ctx.deps.branches ?? {});
 }
 
-/** A tool by name. A branch tool exists only with `withBranches`: for any other key it is an unknown tool. */
-export function findTool(name: unknown, withBranches: boolean): ToolDef | undefined {
+/** A tool by name. A branch or custom code tool exists only where offered: elsewhere it is an unknown tool. */
+export function findTool(name: unknown, offers: ToolOffers): ToolDef | undefined {
   const tool = TOOLS.find((t) => t.name === name);
-  return tool && (!tool.branches || withBranches) ? tool : undefined;
+  return tool && (!tool.branches || offers.branches) && (!tool.customCode || offers.customCode) ? tool : undefined;
 }
 
 /** Run a tool on raw arguments: invalid arguments are an `invalid_request` result, a throw a generic failure. */

@@ -50,8 +50,12 @@ const CLASSIFIED: Record<string, { uses: number; kind: Kind; why: string }> = {
     why: 'the stored 3D models belong to a main site, as images do: one read of the site row stamps the isolation columns and REFUSES a branch id (callers resolve a branch to its main first); every other query is on site_models, keyed by the site',
   },
   'src/server/customCode/authoring.ts': {
-    uses: 11, kind: 'sees-branches',
-    why: 'the custom code write locks the site row by id and REFUSES a branch (its blobs would not exist for main after a merge, D100); the status read says whether the id is a branch; the budget and the prune go through named.ts with that one main site',
+    uses: 13, kind: 'sees-branches',
+    why: 'the custom code write locks the site row by id and REFUSES a branch (its blobs would not exist for main after a merge, D100), Accept of a proposal included (its audit line is keyed by that main site, D125); the status read says whether the id is a branch; the budget and the prune go through named.ts with that one main site',
+  },
+  'src/server/customCode/proposals.ts': {
+    uses: 16, kind: 'sees-branches',
+    why: 'proposals (D120 to D125): a proposal named on a branch is written for its MAIN site, read by id with its branch_of_site_id, and only the main row is locked, under which a hash Lumitra took down is refused; the panel read resolves a branch to its main the same way; pruning reads what the main site, every branch row of it and its branch records name',
   },
   'src/server/customCode/takedown.ts': {
     uses: 14, kind: 'sees-branches',

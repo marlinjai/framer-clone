@@ -1525,6 +1525,84 @@ site. The route never reads or returns code; its answers and log lines hold the 
 ids. The reason must name no person (the takedown list outlives a company erasure, D32, D34); no constraint can hold
 that, so the route's error and `deploy/README.md` say it.
 
+**D120. Proposals: what part 3b builds, and what waits for its surface.** Part 3b builds the agent's proposal (a site
+operation `proposeCustomCode` and the MCP tool `propose_custom_code`), Accept on the guarded route, and the panel that
+shows a proposal. Two surfaces D7 names do not exist yet, so they cannot be built here: the in-editor agent loop (the
+agent plugin plan's step 7; today only the MCP endpoint calls the site operations) and the React importer's dialog (the
+react import plan's slice 14 `import-dialog`; a `left` region keeps a 120 character excerpt, never the source text a
+proposal needs). Both call the same operation when they land: the loop as an agent (`source: 'agent'`), the dialog with
+`source: 'import'` and the region's full source text, which slice 14 must keep for that. The ROADMAP line names both.
+The tool exists only while the server offers custom code (`CUSTOM_CODE_AVAILABLE`), as the branch tools exist only
+with branches on: elsewhere `tools/list` does not show it and a call is an unknown tool, like the rest of custom code,
+which is invisible while the switch is unset. Where it is listed, a site that is not switched on refuses it
+(`custom_code_off`) with the reason. The plugin README gives it its own section saying so.
+
+**D121. A proposal is written for the main site, from a site or a branch.** An agent often works on a branch (a branch id
+is a site id for every operation). Blobs belong to the main site (D100), so a proposal row is keyed to the main site
+too, whichever id the agent named: the node goes into the copy the agent named, the row under the main site, and the
+main site's switch decides. So deleting a branch after its merge cascades nothing a merged node still names, and Accept
+(main site only, D100) finds the row. The operation refuses `custom_code_off` when the server does not offer custom
+code or the main site's switch is off (an operator's disable turns it off too, D118). `createdBy` is the caller's own
+id (`key:<id>` for a key, the user id for a person), and `source` comes from the caller's door, never from the input.
+
+**D122. The row is written first, then the copy, and a failed save takes the row back.** The working copy is saved by
+the repository's own transaction, which a proposal row cannot join. So the operation writes the row under the main
+site's row lock (FOR NO KEY UPDATE, the guarded write's lock), then saves the copy on the agent's `expectedVersion`; a
+refused or failed save deletes the row again, and a row left by a crash between the two is pruned as unnamed (D124).
+The node is the C4 block (`insertCustomCodeBlock`, a `div` with one paragraph of fallback) whose `customCode` is
+`{ proposal, title }`, so every renderer shows the fallback and the box never sees it. The audit row of the site
+operation (`propose_custom_code`) and the open editors' event hold the page and node ids only, never the code or the
+title, because neither table is reached by the erase tool (D9); a failing proposal write is logged by the error's name
+only, since a database error can quote the row. A save whose commit is lost in transit can leave a node naming a row
+the take-back deleted: the same state as a pruned proposal, which the panel handles (D124).
+
+**D123. Limits.** A proposal is checked like a write (D103): a title, code that Postgres can hold, a valid
+declaration, at most 256 kilobytes together; the declaration's states are checked against the page where it lands
+(D108), and again at Accept. Because a person accepts what they read, a proposal is refused when its code or title
+holds a character that shows nothing or reads differently from how it runs (security reviews 1 L1 and 2 R2-L1): the
+title's own rule (every format character and default-ignorable code point, so the bidirectional controls, zero-width
+characters, Hangul fillers, variation selectors, soft hyphen and tag characters), every control but tab, line feed
+and the carriage return of a CR LF, and the line and paragraph separators (a lone carriage return or a U+2028 ends a
+JavaScript comment without a new line in the panel). The joiners and presentation selectors pass only where they
+shape visible text, as in a title. The rule is checked by the operation and again by the store, so a later caller
+(the importer's dialog) cannot skip it; the panel marks every such character, says how many lines the code has, its
+longest line and its size, wraps long lines and can show the code whole. A hash Lumitra took down is refused at once
+(D3, D32); the store computes that hash itself. This tells a key only that its own exact code was taken down
+somewhere, which Accept would tell the person anyway, so it is accepted. A block never stands under a link, a
+button, a label, a summary, a paragraph or a heading (whose clicks its frame would take, or which hold only phrasing
+content) and never inside another block: one rule (`customCodeParentRefusal` in `PageModel.ts`) for the propose
+operation, a person's insert, and every move and drop of a node holding a block, so an agent's `moveNode` after a
+proposal cannot put it there either (R2-L2). A site holds at most 20 proposal rows (counted under the lock, after pruning), so an agent
+in a loop stops at a refusal that says a person must accept or remove the proposals first. The MCP endpoint's write
+limit per key applies as to every write.
+
+**D124. After Accept the row stays until nothing names it.** Accept may commit and the tab close before the node names
+the new hash: if Accept deleted the row, the node would name a proposal that no longer exists and could not be accepted
+again. So the row stays, and a second Accept of it answers the stored hash (D105). A proposal row is pruned when no
+working copy of the site or its branches and no branch record names it and it is older than one day (a shorter grace
+than a blob's week: a proposal never serves, and its code may hold personal data). Pruning runs when a proposal is
+written. A branch save whose copy names a proposal takes the main site's row FOR SHARE (security review 1, L2), so an
+undo that brings a day-old proposal back on a branch cannot commit between a prune's read and its delete. Kept
+revisions do not keep a proposal alive: a revision never shows it, and a rollback to a revision naming a
+pruned proposal leaves a node the panel reads as "this proposal no longer exists", which offers an empty block in its
+place to a person who may write code.
+
+**D125. Accept goes through the guarded write, with the code read from the row.** The panel posts `{ pageId, nodeId,
+proposal, sha256, title }`, where `sha256` is the hash of the code and declaration the person read (the proposal read
+answers it) and `title` the title they read, which the hash does not cover. The route reads the row of the main site
+(404 `proposal_not_found` for a row of another site or none), refuses `proposal_changed` when its hash or title is not
+what the person read (an erase rewrote it in between), and calls
+`writeCustomCodeBlob` with the row's title, code and declaration, never the client's. Inside the transaction the
+stored node must name exactly that proposal (`proposal_mismatch` otherwise) and every check of C4 applies (switch,
+branch, blocked hash, declaration states, rate, budget). The audit line is `proposal-accept` in place of `blob-write`,
+with the proposal, page and node ids and the size, and the hourly limit counts both actions, so Accept is not a way
+around it; a second Accept of stored code writes its `proposal-accept` line too, counted the same. The panel then names
+the hash on the node with `setCustomCode`, one undo step, as after any write.
+
+**D126. An agent's edit never changes `customCode`.** `setProps` refused an object value and dropped a written one,
+but `customCode: null` removed the key and turned a block into a plain box. `customCode` joins the props `setProps`
+leaves alone: an agent may remove the whole node (`removeNode`), never rewrite or strip what it names.
+
 ## For Marlin
 
 **M2 done on 2026-11-02:** `lumitrausercontent.com` is registered at Cloudflare Registrar (through Lumitra Mail's buy-a-domain flow, in the Lumitra Mail workspace "Lumitra Infrastructure"), held by Marlin for Lumitra, expiring 2027-11-02 with auto-renew, privacy and transfer lock on. Its DNS zone is in Lumitra's Cloudflare account (zone id `2d1f61f852327bc23ef420fda0651121`, nameservers blair and lochlan at Cloudflare) with no records yet and no mail setup. Slice O1 can now bring the zone under Terraform and add the box's records. The Lumitra Mail order is deliberately left in "needs attention": never retry it, because a retry would try to make it a sending domain.

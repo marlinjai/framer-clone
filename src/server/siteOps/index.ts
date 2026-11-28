@@ -79,6 +79,22 @@ import { openLiveGeneration, type LiveGenerationRun } from '@/server/sites/liveG
 import { refPagesOf, splitCreated } from '@/lib/siteOps/createdIds';
 import { fulfilFromBatch } from '@/server/mcp/livePlans';
 import { liveAgentId } from './audit';
+import { containerRefusal } from '@/lib/siteOps/applyOps';
+import type { ComponentInstance } from '@/models/ComponentModel';
+import { ProposeCustomCodeSchema, type ProposeCustomCodeOutcome } from '@/lib/siteOps/types';
+import {
+  DEFAULT_CUSTOM_CODE_DECLARATION,
+  checkCustomCodeInput,
+  proposalTextRefusal,
+  declarationStateRefusal,
+  isCustomCodeAvailable,
+  refusal,
+  type CustomCodeRefusal,
+} from '@/lib/customCode/authoring';
+import { statesInReach } from '@/lib/behaviour/authoring';
+import { customCodeParentRefusal } from '@/models/PageModel';
+import type { BehaviourNode } from '@/lib/behaviour/format';
+import { proposalStore, type ProposalStore } from '@/server/customCode/proposals';
 
 export type { SiteOpsCaller, SiteOpsResult } from '@/lib/siteOps/types';
 
@@ -91,6 +107,10 @@ export interface SiteOpsDeps {
   editorHost?: string | null;
   /** The published sites' base host (defaults to PUBLIC_SITE_BASE_HOST). */
   publicBaseHost?: string | null;
+  /** Where proposeCustomCode writes its proposal rows (defaults to the database, src/server/customCode/proposals.ts). */
+  proposals?: ProposalStore;
+  /** Whether this server offers custom code (defaults to CUSTOM_CODE_AVAILABLE). */
+  customCodeAvailable?: boolean;
   /** What the branch operations (./branches.ts) run on; the editor host above is theirs too. */
   branches?: import('./branches').BranchOpsDeps;
 }
@@ -424,6 +444,116 @@ export async function applyBatch(caller: SiteOpsCaller, input: unknown, deps: Si
   countPhotoDownloads(project, placed);
   await audit(caller, siteId, { operation: 'batch', ops: auditedOps(ops, applied.deletedPages), versionBefore: version, versionAfter: written, created: splitCreated(ops, applied.created) });
   return ok({ siteId, version: written, created: applied.created, summary: applied.summary });
+}
+
+/** A custom code rule's refusal as the result an agent acts on. */
+const customCodeRefused = (refused: CustomCodeRefusal): SiteOpsResult<never> =>
+  fail({ code: 'custom_code_refused', reason: refused.code, message: refused.message });
+
+/**
+ * Proposes custom code for a new block (plan docs/plans/2026-11-02-sandboxed-custom-code.md, D7, D120 to D123): a
+ * `custom_code_proposals` row for the main site and, on the page the caller named (of the site or a branch), a custom
+ * code block naming it, which shows its fallback until a person accepts the code in the editor. Never writes a blob or
+ * a hash. Refused while the server offers no custom code or the main site's switch is off.
+ *
+ * The row is written first, under the main site's lock, then the copy is saved on `expectedVersion`; a refused or
+ * failed save takes the row back (D122). The audit row and the live event hold ids only: the code and the title stay
+ * in the proposal row, which the erase tool reaches (D9).
+ */
+export async function proposeCustomCode(caller: SiteOpsCaller, input: unknown, deps: SiteOpsDeps = {}): Promise<SiteOpsResult<ProposeCustomCodeOutcome>> {
+  const allowed = await permitted(caller, 'editSite');
+  if (!allowed.ok) return allowed;
+  const parsed = ProposeCustomCodeSchema.safeParse(input);
+  if (!parsed.success) {
+    return fail({
+      code: 'invalid_request',
+      message: 'a proposal is { siteId, expectedVersion, pageId, parentId?, index?, title, document, declaration? }',
+      issues: parsed.error.issues.slice(0, 10).map((i) => `${i.path.join('.') || 'proposal'}: ${i.message}`),
+    });
+  }
+  const input_ = parsed.data;
+  if (!(deps.customCodeAvailable ?? isCustomCodeAvailable(process.env.CUSTOM_CODE_AVAILABLE))) {
+    return customCodeRefused(refusal('custom_code_off', 'This server does not offer custom code yet, so nothing can be proposed. Build the part with the site\'s own elements instead.'));
+  }
+  const checked = checkCustomCodeInput({ title: input_.title, document: input_.document, declaration: input_.declaration ?? DEFAULT_CUSTOM_CODE_DECLARATION });
+  if (!checked.ok) return customCodeRefused(checked.refusal);
+  // A person accepts what they read: nothing in the code may read differently from how it runs (D120).
+  const hidden = proposalTextRefusal(checked.value);
+  if (hidden) return customCodeRefused(hidden);
+
+  const loaded = await load(deps, caller, input_.siteId);
+  if (!loaded.ok) return loaded;
+  const { project, version } = loaded.value;
+  if (version !== input_.expectedVersion) return staleVersion(version);
+  // A site page, or the page of one of its components, as the guarded write finds the node (D108).
+  const page = (project.pages.get(input_.pageId)
+    ?? Array.from(project.components.values(), (definition) => definition.page).find((candidate) => candidate.id === input_.pageId)) as PageModelType | undefined;
+  if (!page) return fail({ code: 'page_not_found', message: `no page "${input_.pageId}" on this site` });
+  const parent = (input_.parentId ? page.findComponent(input_.parentId) : page.appComponentTree) as ComponentInstance | undefined;
+  if (!parent) return fail({ code: 'invalid_request', message: `unknown parent ${JSON.stringify(input_.parentId)} on this page` });
+  const closed = containerRefusal(parent);
+  if (closed) return fail({ code: 'invalid_request', message: closed });
+  // Not inside a link, a button or the like (a frame there would steal its clicks), nor inside another block.
+  // The rule every insert, move and drop of a block follows (PageModel.customCodeParentRefusal).
+  const placement = customCodeParentRefusal(page, parent);
+  if (placement) return customCodeRefused(refusal('proposal_placement', placement));
+
+  const proposalId = globalThis.crypto.randomUUID();
+  const block = page.insertCustomCodeBlock(
+    { kind: 'parent', parentId: parent.id, ...(input_.index === undefined ? {} : { index: input_.index }) },
+    { proposal: proposalId, title: checked.value.title },
+  );
+  if (!block) return fail({ code: 'invalid_request', message: `a custom code block cannot go into <${parent.type}> here` });
+  // D108: the states it declares must be in reach where it lands; Accept checks them again on the saved page.
+  const snapshot = getSnapshot(page) as { appComponentTree?: unknown; canvasNodes?: Record<string, unknown> };
+  const roots = [snapshot.appComponentTree, ...Object.values(snapshot.canvasNodes ?? {})].filter(Boolean) as BehaviourNode[];
+  const reach = statesInReach(roots, block.id).map(({ state }) => ({ id: state.id, name: state.name, type: state.type }));
+  const stateProblem = declarationStateRefusal(checked.value.declaration, reach);
+  if (stateProblem) return customCodeRefused(stateProblem);
+
+  const store = deps.proposals ?? proposalStore;
+  let written: Awaited<ReturnType<ProposalStore['create']>>;
+  try {
+    written = await store.create({
+    siteId: input_.siteId,
+    workspaceId: caller.scope.workspaceId,
+    tenantGroupId: caller.scope.tenantGroupId,
+    id: proposalId,
+    // D121: from the caller's door, never from the input. The importer's dialog will write `import` (D120).
+    source: 'agent',
+    createdBy: caller.actor.kind === 'key' ? `key:${caller.actor.id}` : caller.actor.id,
+    code: checked.value,
+  });
+  } catch (err) {
+    // By its name only: a database error can quote the row, and the row holds the code.
+    console.error(`[site-ops] the proposal for ${input_.siteId} could not be written`, err instanceof Error ? err.name : typeof err);
+    return fail({ code: 'failed', message: 'the proposal could not be written; nothing was changed, try again' });
+  }
+  if (!written.ok) {
+    return 'notFound' in written ? fail({ code: 'site_not_found', message: `no site "${input_.siteId}" in this company` }) : customCodeRefused(written.refusal);
+  }
+
+  const ops: AuditedOp[] = [{ op: 'proposeCustomCode', pageId: input_.pageId, nodeId: block.id }];
+  const summary = [`proposed custom code as a new block ${block.id} on page "${page.metadata.title}"; it shows its fallback until a person accepts it in the editor`];
+  let saved: number;
+  try {
+    ({ version: saved } = await repo(deps).saveProject(caller.scope, project, {
+      mustExist: true,
+      companyId: caller.companyId,
+      expectedVersion: input_.expectedVersion,
+      event: { origin: 'mcp', actor: liveActor(caller), ops, summary },
+    }));
+  } catch (err) {
+    try {
+      await store.remove(written.mainSiteId, proposalId);
+    } catch (removeErr) {
+      // Pruned a day later as unnamed (D124); the failure is loud, never swallowed.
+      console.error(`[site-ops] proposal ${proposalId} of ${written.mainSiteId} could not be taken back after a failed save`, removeErr instanceof Error ? removeErr.name : removeErr);
+    }
+    return fromError(err, input_.siteId);
+  }
+  await audit(caller, input_.siteId, { operation: 'propose_custom_code', ops, versionBefore: version, versionAfter: saved, created: { nodeIds: [block.id], pageIds: [] } });
+  return ok({ siteId: input_.siteId, version: saved, nodeId: block.id, proposalId });
 }
 
 /** Unsplash counts a download when a photo is used: the ones a write just placed. */

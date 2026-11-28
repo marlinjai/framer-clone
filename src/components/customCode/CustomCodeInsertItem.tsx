@@ -26,8 +26,12 @@ export const CustomCodeInsertItem = observer(({ onInserted }: { onInserted?: () 
     setProblem(null);
     const page = editorUI.currentPage;
     if (!page) return setProblem('Open a page first.');
-    const created = page.insertCustomCodeBlock(tapInsertTarget(editorUI.selectedComponent));
-    if (!created) return setProblem('A custom code block cannot go here. Select a section or a box, then add it again.');
+    const target = tapInsertTarget(editorUI.selectedComponent);
+    const created = page.insertCustomCodeBlock(target);
+    if (!created) {
+      const reason = page.customCodeInsertRefusal(target);
+      return setProblem(`${reason ?? 'A custom code block cannot go here.'} Select a section or a box, then add it again.`);
+    }
     const narrowest = page.viewportNodes
       .slice()
       .sort((a, b) => (a.viewportWidth ?? Infinity) - (b.viewportWidth ?? Infinity))[0];

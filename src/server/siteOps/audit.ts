@@ -27,7 +27,7 @@ export interface AuditedOp {
 
 export interface AuditEntry {
   siteId: string;
-  operation: 'batch' | 'create_site' | 'generate_page' | 'publish' | 'rollback' | 'branch_update' | 'branch_merge' | 'branch_create' | 'branch_review' | 'branch_discard';
+  operation: 'batch' | 'create_site' | 'generate_page' | 'publish' | 'rollback' | 'branch_update' | 'branch_merge' | 'branch_create' | 'branch_review' | 'branch_discard' | 'propose_custom_code';
   /** A branch operation's branch (an id, never its name: a name can hold personal data and audit rows are not erased). */
   branchId?: string;
   ops?: AuditedOp[];

@@ -28,6 +28,11 @@ vi.mock('@/server/customCode/authoring', () => ({
   readCustomCodeBlob: (...args: unknown[]) => mockBlob(...args),
 }));
 
+const mockProposal = vi.fn();
+vi.mock('@/server/customCode/proposals', () => ({
+  readCustomCodeProposal: (...args: unknown[]) => mockProposal(...args),
+}));
+
 import { AuthzUnavailableError } from '@/lib/authBrainAvailability';
 import { BOX_LIMITS } from '@/lib/customCode/contract';
 import { GET, POST } from '../[projectId]/custom-code/route';
@@ -290,5 +295,78 @@ describe('POST: what the write refuses', () => {
     expect(logged).toContain('P2010');
     expect(logged).not.toContain('tick');
     spy.mockRestore();
+  });
+});
+
+describe('proposals: the read and Accept (D120 to D125)', () => {
+  const PROPOSAL_ID = '018f9c10-0000-7000-8000-000000000001';
+  const STORED = {
+    id: PROPOSAL_ID, siteId: 'site_1', source: 'agent', title: 'Clock', document: '<p>tick</p>', declaration: DECLARATION,
+    sha256: HASH, createdAt: '2026-11-28T00:00:00.000Z',
+  };
+  const ACCEPT = { pageId: 'home', nodeId: 'block-1', proposal: PROPOSAL_ID, sha256: HASH, title: 'Clock' };
+
+  beforeEach(() => {
+    mockProposal.mockResolvedValue(STORED);
+  });
+
+  it('reads one proposal under viewSite, keyed by the site and its workspace, and 404s one it does not hold', async () => {
+    const res = await GET(get(`?proposal=${PROPOSAL_ID}`), ctx);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual(STORED);
+    expect(mockProposal).toHaveBeenCalledWith({ siteId: 'site_1', workspaceId: 'ws_marlin' }, PROPOSAL_ID);
+    expect(mockAccess).not.toHaveBeenCalled();
+    mockProposal.mockResolvedValue(null);
+    const missing = await GET(get('?proposal=nope'), ctx);
+    expect(missing.status).toBe(404);
+    expect((await errorOf(missing)).code).toBe('proposal_not_found');
+  });
+
+  it('accepts with the row\'s code, never the request\'s, under manageCustomCode', async () => {
+    const res = await POST(post(ACCEPT), ctx);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ sha256: HASH, created: true, title: 'Clock' });
+    expect(mockWrite).toHaveBeenCalledTimes(1);
+    expect(mockWrite.mock.calls[0][0]).toMatchObject({
+      siteId: 'site_1', workspaceId: 'ws_marlin', tenantGroupId: 'tg_lumitra', actor: 'user_1', pageId: 'home', nodeId: 'block-1',
+      proposal: PROPOSAL_ID, code: { title: 'Clock', document: '<p>tick</p>' },
+    });
+    expect(mockWrite.mock.calls[0][0].replaces).toBeUndefined();
+  });
+
+  it('refuses code sent along, a person without manageCustomCode, a missing row and a row changed since it was read', async () => {
+    expect((await POST(post({ ...ACCEPT, document: '<script>evil()</script>' }), ctx)).status).toBe(400);
+    expect((await POST(post({ ...ACCEPT, replaces: HASH }), ctx)).status).toBe(400);
+
+    mockAccess.mockResolvedValueOnce(false);
+    const denied = await POST(post(ACCEPT), ctx);
+    expect(denied.status).toBe(403);
+    expect((await errorOf(denied)).code).toBe('permission_denied');
+
+    mockProposal.mockResolvedValueOnce(null);
+    const gone = await POST(post(ACCEPT), ctx);
+    expect(gone.status).toBe(404);
+    expect((await errorOf(gone)).code).toBe('proposal_not_found');
+
+    mockProposal.mockResolvedValueOnce({ ...STORED, sha256: 'b'.repeat(64) });
+    const changed = await POST(post(ACCEPT), ctx);
+    expect(changed.status).toBe(409);
+    expect((await errorOf(changed)).code).toBe('proposal_changed');
+    // The title is not in the hash: an erase that rewrote only the title is refused too.
+    mockProposal.mockResolvedValueOnce({ ...STORED, title: 'Clock [erased]' });
+    const retitled = await POST(post(ACCEPT), ctx);
+    expect(retitled.status).toBe(409);
+    expect((await errorOf(retitled)).code).toBe('proposal_changed');
+    expect(mockWrite).not.toHaveBeenCalled();
+  });
+
+  it('passes the guarded write\'s refusal on, and answers 200 for code already stored', async () => {
+    mockWrite.mockResolvedValueOnce({ ok: false, refusal: { code: 'proposal_mismatch', status: 409, message: 'The saved page shows another proposal, or none, in this block.' } });
+    const mismatch = await POST(post(ACCEPT), ctx);
+    expect(mismatch.status).toBe(409);
+    expect((await errorOf(mismatch)).code).toBe('proposal_mismatch');
+    mockWrite.mockResolvedValueOnce({ ok: true, sha256: HASH, created: false });
+    expect((await POST(post(ACCEPT), ctx)).status).toBe(200);
   });
 });

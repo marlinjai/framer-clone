@@ -408,6 +408,27 @@ function firstTagIn(
  * null. Reads everything the definition draws, the components it places included,
  * because the placement itself has no element for a drop to ask about.
  */
+/**
+ * Whether placing `definitionId` puts a custom code block on the page: its tree, or the tree of a component it places
+ * at any depth, holds a node with a `customCode` key (plan docs/plans/2026-11-02-sandboxed-custom-code.md, D123).
+ */
+export function definitionHoldsCustomCode(definitions: ComponentDefinitions, definitionId: string, entered: Set<string> = new Set()): boolean {
+  if (entered.has(definitionId)) return false;
+  entered.add(definitionId);
+  const stack: unknown[] = [treeOf(definitions[definitionId])];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!isRecord(node)) continue;
+    if (isRecord(node.props) && Object.hasOwn(node.props, 'customCode')) return true;
+    if (typeof node.type === 'string' && isPlacementType(node.type)) {
+      const { component } = (node.props ?? {}) as { component?: unknown };
+      if (typeof component === 'string' && definitionHoldsCustomCode(definitions, component, entered)) return true;
+    }
+    if (Array.isArray(node.children)) stack.push(...node.children);
+  }
+  return false;
+}
+
 export function contentModelRefusal(
   definitions: ComponentDefinitions,
   definitionId: string,

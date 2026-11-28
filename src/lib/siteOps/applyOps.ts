@@ -58,6 +58,7 @@ import { countLinksToPage } from './pageLinks';
 import { MAX_BATCH_OPS, OperationSchema, type Operation, type RejectedOperation } from './types';
 import { readGeneratedFx } from '@/lib/fxScene/generation';
 import { FX_ATTR, FX_PROP, holdsFxScene, isFxScene, isFxSceneProp } from '@/lib/fxScene/marker';
+import { CUSTOM_CODE_PROP } from '@/lib/customCode/customCode';
 
 /** The prefix of a reference to something an earlier operation created. */
 export const REF_PREFIX = 'ref:';
@@ -76,6 +77,10 @@ const PROPS_NOT_SET_HERE: ReadonlySet<string> = new Set([
   // A shop part's role is the platform's (src/lib/commerce/parts.ts): set by the
   // control, never added, changed or removed by hand.
   SHOP_PART_ATTR,
+  // What a custom code block names (src/lib/customCode): written only by a person through the guarded
+  // route, or as a proposal by its own operation, never set, changed or removed here, so an agent cannot turn
+  // a block into a plain box with `customCode: null` (plan docs/plans/2026-11-02-sandboxed-custom-code.md, D126).
+  CUSTOM_CODE_PROP,
 ]);
 
 export interface ApplyDeps {
@@ -154,7 +159,7 @@ const asBreakpointKeys = (keyed: KeyedBreakpoint[]): BreakpointKey[] =>
   keyed.map(({ key, label, minWidth }) => ({ key, label, minWidth }));
 
 /** Why nothing may be put inside this node, for an operation that adds or places one, or null. */
-function containerRefusal(parent: ComponentInstance): string | null {
+export function containerRefusal(parent: ComponentInstance): string | null {
   if (parent.isViewportNode) return 'a breakpoint frame holds the page, not nodes; insert into the page root';
   if (isVoidTag(parent.type) || isTextNodeType(parent.type) || isPlacementType(parent.type) || parent.props?.['data-component-kind']) {
     return `<${parent.type}> cannot contain other nodes`;
@@ -819,6 +824,9 @@ export async function applyOperations(
         for (const [key, value] of Object.entries(op.props)) {
           // An FX scene is stored only after its own check, never as a loose prop.
           if (isFxSceneProp(key, node.type)) throw new OpRefused('fx is not set through setProps: setFxScene replaces the scene of an FX scene box, after its own check');
+          if (key === CUSTOM_CODE_PROP) {
+            throw new OpRefused('customCode is never set, changed or removed through setProps: a person saves custom code in the editor, and propose_custom_code writes a proposal for them to accept');
+          }
           if (PROPS_NOT_SET_HERE.has(key)) throw new OpRefused(`${key} is not set through setProps`);
           if (value === null) removing.push(key);
           else setting[key] = value;

@@ -6,7 +6,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createRootStore, getHistoryStore, type RootStoreType } from '@/stores/RootStore';
-import type { ComponentInstance } from '@/models/ComponentModel';
+import { createIntrinsicComponent, type ComponentInstance } from '@/models/ComponentModel';
 import type { ProjectModelType } from '@/models/ProjectModel';
 import type { PageModelType } from '@/models/PageModel';
 import { DataSourceProviderContext } from '@/lib/bindings/dataSource/context';
@@ -148,6 +148,19 @@ async function save() {
   });
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Saving code…' })).toBeNull());
 }
+
+describe('placement: a block never goes under a link (D123)', () => {
+  it('names why a block cannot go inside a selected link, and adds nothing', async () => {
+    const link = createIntrinsicComponent('link-1', 'a', { href: '/menu' });
+    link.addChild(createIntrinsicComponent('link-box', 'div', {}));
+    main.addChild(link);
+    mount();
+    act(() => store.editorUI.selectComponent(link));
+    fireEvent.click(await screen.findByTestId('insert-custom-code'));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/cannot go inside <a>/);
+    expect(link.children).toHaveLength(1);
+  });
+});
 
 describe('forward: insert, write, save', () => {
   it('adds an empty block from the Components panel, saves its code and names the hash as one undo step', async () => {
@@ -882,5 +895,123 @@ describe('review 2 of #459, Info 5: a request that hangs', () => {
     server.hang = null;
     fireEvent.click(section().getByRole('button', { name: 'Retry loading the stored code' }));
     await waitFor(() => expect((section().getByLabelText('Code of Kept') as HTMLTextAreaElement).value).toBe('<p>kept</p>'));
+  });
+});
+
+describe('a proposal: read it, accept it, or replace a gone one (D120 to D125)', () => {
+  const PROPOSAL_ID = '018f9c10-0000-7000-8000-000000000001';
+  const DOCUMENT = '<p>proposed tick</p>';
+  const DECLARATION: CustomCodeDeclaration = { reads: ['open'], writes: [], emits: [], sizing: 'fixed', interactive: true };
+  let proposals: Map<string, { source: 'agent' | 'import'; title: string; document: string; declaration: CustomCodeDeclaration }>;
+  let accepts: Record<string, unknown>[];
+
+  beforeEach(() => {
+    proposals = new Map([[PROPOSAL_ID, { source: 'agent', title: 'Clock', document: DOCUMENT, declaration: DECLARATION }]]);
+    accepts = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://editor.test');
+      const id = url.searchParams.get('proposal');
+      if (id !== null) {
+        const row = proposals.get(id);
+        if (!row) return json({ error: { code: 'proposal_not_found', message: 'This proposal no longer exists.' } }, 404);
+        return json({ id, ...row, sha256: await customCodeHash(row.document, row.declaration), createdAt: '2026-11-28T00:00:00.000Z' });
+      }
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        if ('proposal' in body) {
+          accepts.push(body);
+          if (server.refuse) return json({ error: server.refuse }, server.refuse.status);
+          const row = proposals.get(String(body.proposal))!;
+          const sha256 = await customCodeHash(row.document, row.declaration);
+          server.blobs.set(sha256, { title: row.title, document: row.document, declaration: row.declaration });
+          return json({ sha256, created: true, title: row.title }, 201);
+        }
+      }
+      return fakeFetch(input, init);
+    }));
+  });
+
+  function proposalBlock(): ComponentInstance {
+    const block = page.insertCustomCodeBlock({ kind: 'parent', parentId: main.id }, { proposal: PROPOSAL_ID, title: 'Clock' })!;
+    act(() => store.editorUI.selectComponent(block));
+    return block;
+  }
+
+  it('shows who proposed it and the code as text, and Accept stores the row\'s code and names its hash as one undo step', async () => {
+    mount();
+    const block = proposalBlock();
+    expect(await section().findByText(/Proposed by an agent, not active/)).toBeTruthy();
+    expect(section().getByLabelText('Proposed code of Clock').textContent).toBe(DOCUMENT);
+    expect(section().getByText(/It can read "Open"/)).toBeTruthy();
+    // The editing fields are not offered for a proposal.
+    expect(section().queryByRole('button', { name: 'Save code' })).toBeNull();
+    autosave = { flush: vi.fn(async () => {}), hasUnsavedWork: vi.fn(() => false) };
+    fireEvent.click(section().getByRole('button', { name: 'Accept' }));
+    const sha256 = await customCodeHash(DOCUMENT, DECLARATION);
+    await waitFor(() => expect(codeOf(block)).toEqual({ sha256, title: 'Clock' }));
+    expect(autosave.flush).toHaveBeenCalled();
+    expect(accepts).toEqual([{ pageId: page.id, nodeId: block.id, proposal: PROPOSAL_ID, sha256, title: 'Clock' }]);
+    act(() => getHistoryStore()!.undo());
+    expect(codeOf(block)).toEqual({ proposal: PROPOSAL_ID, title: 'Clock' });
+  });
+
+  it('offers no Accept to a person who may not manage custom code, and on a site that is switched off', async () => {
+    server.status = { ...STATUS, canManage: false };
+    mount();
+    proposalBlock();
+    expect(await section().findByLabelText('Proposed code of Clock')).toBeTruthy();
+    expect(section().queryByRole('button', { name: 'Accept' })).toBeNull();
+    cleanup();
+    server.status = { ...STATUS, enabled: false };
+    mount();
+    act(() => store.editorUI.selectComponent(selected()));
+    expect(await section().findByLabelText('Proposed code of Clock')).toBeTruthy();
+    expect(section().queryByRole('button', { name: 'Accept' })).toBeNull();
+  });
+
+  it('keeps the proposal and says why when Accept is refused, and does not post while the page is unsaved', async () => {
+    mount();
+    const block = proposalBlock();
+    await section().findByRole('button', { name: 'Accept' });
+    autosave = { flush: vi.fn(async () => {}), hasUnsavedWork: vi.fn(() => true) };
+    fireEvent.click(section().getByRole('button', { name: 'Accept' }));
+    expect(await section().findByText(/The page is not saved yet/)).toBeTruthy();
+    expect(accepts).toHaveLength(0);
+
+    autosave = undefined;
+    server.refuse = { status: 409, code: 'declaration_state', message: 'The code reads "Open", which is no longer on the page.' };
+    fireEvent.click(section().getByRole('button', { name: 'Accept' }));
+    expect(await section().findByText(/which is no longer on the page/)).toBeTruthy();
+    expect(codeOf(block)).toEqual({ proposal: PROPOSAL_ID, title: 'Clock' });
+  });
+
+  it('says how long the code is and marks invisible characters, so what is read is what runs', async () => {
+    proposals.set(PROPOSAL_ID, { source: 'import', title: 'Clock', document: '<p>a\u200Db</p>\n<script></script>\n', declaration: DECLARATION });
+    mount();
+    proposalBlock();
+    expect(await section().findByText(/Proposed by import, not active/)).toBeTruthy();
+    expect(section().getByText(/^3 lines, the longest 17 characters/)).toBeTruthy();
+    const code = section().getByLabelText('Proposed code of Clock');
+    expect(within(code).getByText('U+200D')).toBeTruthy();
+    expect(section().getByRole('alert').textContent).toMatch(/invisible characters/);
+    fireEvent.click(section().getByRole('button', { name: 'Show the whole code' }));
+    expect(code.className).not.toContain('max-h-64');
+  });
+
+  it('reads a proposal of 200,000 lines without failing', async () => {
+    proposals.set(PROPOSAL_ID, { source: 'agent', title: 'Clock', document: '\n'.repeat(200_000), declaration: DECLARATION });
+    mount();
+    proposalBlock();
+    expect(await section().findByText(/^200001 lines, the longest 0 characters/)).toBeTruthy();
+  });
+
+  it('a proposal that no longer exists offers an empty block in its place', async () => {
+    proposals.clear();
+    mount();
+    const block = proposalBlock();
+    expect(await section().findByText(/This proposal no longer exists/)).toBeTruthy();
+    fireEvent.click(section().getByRole('button', { name: 'Start an empty block here' }));
+    expect(codeOf(block)).toBeNull();
+    expect(await section().findByLabelText('Title of the custom code block')).toBeTruthy();
   });
 });

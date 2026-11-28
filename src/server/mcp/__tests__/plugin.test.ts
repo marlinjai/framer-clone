@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { APPROVAL_RATE, IMAGE_RATE, LISTED_BRANCH_TOOLS, LISTED_TOOLS, OPERATION_SCHEMAS, PLAN_RATE, READ_RATE, TOOLS, WRITE_RATE } from '../tools';
+import { APPROVAL_RATE, IMAGE_RATE, LISTED_BRANCH_TOOLS, LISTED_CUSTOM_CODE_TOOLS, LISTED_TOOLS, OPERATION_SCHEMAS, PLAN_RATE, READ_RATE, TOOLS, WRITE_RATE } from '../tools';
 import { MAX_OPEN_BRANCHES_PER_SITE } from '@/lib/sites/branches';
 import { PLAN_LIMITS } from '@/lib/projects/liveEvents';
 import { APPROVAL_TTL_MS } from '../approvals';
@@ -78,14 +78,22 @@ function codeSpans(text: string): string[] {
 
 describe('the plugin names the tools the server has', () => {
   it('the README tool table lists exactly the tools tools/list answers, in the same order', () => {
-    const section = README.split('## Tools')[1].split('\n## ')[0].split('### Branch tools')[0];
+    const section = README.split('## Tools')[1].split('\n## ')[0].split('\n### ')[0];
     const listed = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
     expect(listed).toEqual(BASE_TOOL_NAMES);
     expect(listed).toHaveLength(22);
   });
 
+  it('the README custom code table lists exactly the tools a server offering custom code lists on top', () => {
+    const section = README.split('### Custom code tool')[1].split('\n## ')[0].split('\n### ')[0];
+    const listed = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
+    expect(listed).toEqual(LISTED_CUSTOM_CODE_TOOLS.map((t) => t.name));
+    expect(listed).toEqual(['propose_custom_code']);
+    expect(flat(section)).toContain('While the server does not offer custom code, it does not list this tool');
+  });
+
   it('the README branch tool table lists exactly the tools a company with branches is offered on top, in the same order', () => {
-    const section = README.split('### Branch tools')[1].split('\n## ')[0];
+    const section = README.split('### Branch tools')[1].split('\n## ')[0].split('\n### ')[0];
     const listed = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
     expect(listed).toEqual(BRANCH_TOOL_NAMES);
     expect(listed).toHaveLength(7);

@@ -60,6 +60,17 @@ your company, the server does not list these tools and the agent works on the si
 | `merge_branch` | Merges the branch into the site's draft, with the person's approval. Publishes nothing. |
 | `discard_branch` | Discards a branch this key created. |
 
+### Custom code tool
+
+Custom code is a person's own HTML and JavaScript, run in a sandboxed frame on the published page.
+While the server does not offer custom code, it does not list this tool. An agent never stores
+custom code: it proposes it, and a person who may manage custom code reads it in the editor and
+accepts it.
+
+| Tool | What it does |
+|---|---|
+| `propose_custom_code` | Proposes custom code as a new block, only when the person asked for custom code; a person accepts it in the editor. |
+
 ## Before you start: a company API key
 
 The server acts for one company: the company your API key belongs to. Keys come from

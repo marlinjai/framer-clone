@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lumitra-sites",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Build, edit and publish websites in Lumitra Sites (the editor at app.lumitra.co) from an agent: read a site, write it in small validated batches with a version lock, check the preview in a browser, and publish only with the person's own approval. Larger work can happen on a branch that a person reviews before it is merged. A site's shop catalogue can be read and its products added and changed. Ships the build-a-site, edit-a-site, redesign-a-site and work-on-a-branch skills and the remote lumitra-sites MCP server.",
   "author": {
     "name": "Marlin Jai Pohl / Lumitra",
