@@ -15,10 +15,12 @@ import 'server-only';
 // This runs the same checks as the write (editSite, the site, the site gate) and writes nothing. The tool then asks
 // the person through the site publish confirmation (a dialog, or an approval link) bound to the fingerprint of the
 // exact change, which for an existing product includes its sale state (status, prices, options:
-// src/server/catalog/repository/saleState.ts). Every write of an existing product, asked or not, then checks under
-// the product's row lock that the sale state is still the one this gate read (`product_changed` otherwise): a price
-// changed after the person's yes cannot go live under it, and a price change that passed the gate while the product
-// was a draft cannot land after a publish that raced it.
+// src/server/catalog/repository/saleState.ts). Every write of an existing product that changes its status, prices or
+// options, asked or not, then checks under the product's row lock that the sale state is still the one this gate read
+// (`product_changed` otherwise): a price changed after the person's yes cannot go live under it, and a price change
+// that passed the gate while the product was a draft cannot land after a publish that raced it. A change that would
+// have been asked on a live shop and passed because the shop was not live also checks there that it is still not live
+// (`shop_went_live` otherwise).
 
 import { createHash } from 'node:crypto';
 
@@ -38,12 +40,20 @@ export type GatedChange =
   | { tool: 'set_product_options'; args: { siteId: string; productId: string; options: AgentOptionInput[] } }
   | { tool: 'update_variant'; args: { siteId: string; productId: string; variantId: string } & AgentVariantInput };
 
+/** What the write checks again under the product's row lock (`saleStateGuard`, ./writes.ts). */
+export interface LockCheck {
+  /** The product's sale state the gate read. */
+  saleState: string;
+  /** The change would be asked on a live shop but the shop was not live: the write refuses if it became live. */
+  liveKeys?: boolean;
+}
+
 export type GateAnswer =
-  | { needsPerson: false; saleState?: string }
+  | { needsPerson: false; check?: LockCheck }
   | {
       needsPerson: true;
       /** The product's sale state the person is shown (existing products): the write checks it again under the lock. */
-      saleState?: string;
+      check?: LockCheck;
       /** The main site whose shop changes (the approval link's project). */
       siteId: string;
       /** What the person is shown. */
@@ -119,8 +129,18 @@ export async function catalogChangeGate(caller: SiteOpsCaller, change: GatedChan
         }
       }
     }
-    if (summary === null) return { needsPerson: false, saleState } as GateAnswer;
-    if (!(await shopTakesRealOrders(scope, siteId, (deps.liveStripeKeys ?? platformOnLiveStripeKeys)()))) return { needsPerson: false, saleState } as GateAnswer;
-    return { needsPerson: true, siteId, summary, saleState, fingerprint: changeFingerprint(change, siteId, saleState) } as GateAnswer;
+    // Only a change of what a buyer gets (status, prices, options) is checked again under the lock: a text edit is not
+    // refused because a price moved meanwhile.
+    const sensitive =
+      change.tool === 'set_product_options' ||
+      (change.tool === 'update_product' && change.args.status !== undefined) ||
+      (change.tool === 'update_variant' && (change.args.price !== undefined || change.args.compareAt !== undefined));
+    const check = saleState !== undefined && sensitive ? { saleState } : undefined;
+    if (summary === null) return { needsPerson: false, check } as GateAnswer;
+    const liveKeys = (deps.liveStripeKeys ?? platformOnLiveStripeKeys)();
+    if (!(await shopTakesRealOrders(scope, siteId, liveKeys))) {
+      return { needsPerson: false, check: check ? { ...check, liveKeys } : undefined } as GateAnswer;
+    }
+    return { needsPerson: true, siteId, summary, check, fingerprint: changeFingerprint(change, siteId, saleState) } as GateAnswer;
   });
 }

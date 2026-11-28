@@ -41,6 +41,8 @@ import { setOptions, updateVariant, type VariantInput } from '@/server/catalog/r
 import { adjustVariantStock, setVariantStockChange } from '@/server/catalog/repository/stock';
 import type { CatalogScope } from '@/server/catalog/scope';
 import { productSaleState } from '@/server/catalog/repository/saleState';
+import { shopTakesRealOrders } from '@/server/catalog/repository/liveShop';
+import type { LockCheck } from './liveGate';
 import type { ProductGuard } from '@/server/catalog/repository/products';
 
 import { recordCatalogWrite, type CatalogAuditEntry } from './audit';
@@ -124,18 +126,22 @@ export async function productOfSite(scope: CatalogScope, productId: string, site
 /** The audit row of a write that went through; a refusal writes none. */
 /**
  * The live shop gate's check under the product's row lock (src/server/catalogOps/liveGate.ts): the product's sale
- * state must still be the one the gate read and the person was shown. None when the caller passed none.
+ * state must still be the one the gate read and the person was shown, and a change that passed only because the shop
+ * was not live must find it still not live. None when the caller passed none.
  */
-export function saleStateGuard(scope: CatalogScope, productId: string, expected: string | undefined): ProductGuard | undefined {
-  if (expected === undefined) return undefined;
+export function saleStateGuard(scope: CatalogScope, productId: string, siteId: string, check: LockCheck | undefined): ProductGuard | undefined {
+  if (check === undefined) return undefined;
   return async (trx) => {
     const now = await productSaleState(trx, scope, productId);
-    if (now.digest !== expected) {
+    if (now.digest !== check.saleState) {
       throw new CatalogOpsRefusal(
         'product_changed',
         'the product changed (its status, prices or options) while this call was checked or approved; read it again and repeat the call',
         { productId },
       );
+    }
+    if (check.liveKeys !== undefined && (await shopTakesRealOrders({ ...scope, db: trx }, siteId, check.liveKeys))) {
+      throw new CatalogOpsRefusal('shop_went_live', "the site's shop started taking real orders while this call was checked; repeat the call", { productId });
     }
   };
 }
@@ -227,15 +233,15 @@ export async function updateSiteProduct(
   caller: SiteOpsCaller,
   input: UpdateSiteProductInput,
   deps: CatalogOpsDeps = {},
-  /** The sale state the live shop gate read (./liveGate.ts), checked again under the product's row lock. */
-  expectedSaleState?: string,
+  /** What the live shop gate read (./liveGate.ts), checked again under the product's row lock. */
+  lockCheck?: LockCheck,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const { siteId, productId, ...rest } = input;
   const fields = fieldsOf(rest);
   const result = await runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     checkProductUpdate(fields);
     await productOfSite(scope, productId, site);
-    return written(site, await updateProduct(scope, productId, fields, saleStateGuard(scope, productId, expectedSaleState)));
+    return written(site, await updateProduct(scope, productId, fields, saleStateGuard(scope, productId, site, lockCheck)));
   });
   return audited(caller, result, { tool: 'update_product' });
 }
@@ -266,14 +272,14 @@ export async function setSiteProductOptions(
   caller: SiteOpsCaller,
   input: { siteId: string; productId: string; options: AgentOptionInput[] },
   deps: CatalogOpsDeps = {},
-  expectedSaleState?: string,
+  lockCheck?: LockCheck,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     await productOfSite(scope, input.productId, site);
     const current = await getProduct(scope, input.productId);
     return written(
       site,
-      await setOptions(scope, input.productId, withStoredIds(current.options, input.options), saleStateGuard(scope, input.productId, expectedSaleState)),
+      await setOptions(scope, input.productId, withStoredIds(current.options, input.options), saleStateGuard(scope, input.productId, site, lockCheck)),
     );
   });
   return audited(caller, result, { tool: 'set_product_options' });
@@ -286,13 +292,13 @@ export async function updateSiteVariant(
   caller: SiteOpsCaller,
   input: { siteId: string; productId: string; variantId: string } & AgentVariantInput,
   deps: CatalogOpsDeps = {},
-  expectedSaleState?: string,
+  lockCheck?: LockCheck,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const { siteId, productId, variantId, ...rest } = input;
   const fields: VariantInput = fieldsOf(rest);
   const result = await runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     await productOfSite(scope, productId, site);
-    return written(site, await updateVariant(scope, productId, variantId, fields, saleStateGuard(scope, productId, expectedSaleState)));
+    return written(site, await updateVariant(scope, productId, variantId, fields, saleStateGuard(scope, productId, site, lockCheck)));
   });
   return audited(caller, result, { tool: 'update_variant', variantId });
 }

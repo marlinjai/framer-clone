@@ -30,7 +30,7 @@ import {
   type UpdateSiteProductInput,
 } from '@/server/catalogOps/writes';
 import { MAX_OPTIONS, MAX_OPTION_VALUES } from '@/lib/catalog/types';
-import { catalogChangeGate, type GatedChange } from '@/server/catalogOps/liveGate';
+import { catalogChangeGate, type GatedChange, type LockCheck } from '@/server/catalogOps/liveGate';
 import type { ApprovalSubject } from './approvals';
 import type { ToolContext, ToolDef, ToolResult } from './tools';
 
@@ -226,12 +226,12 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
    * A change the live shop rule may hold for a person's yes (src/server/catalogOps/liveGate.ts): the gate's checks
    * under the read budget, then the write at once, or after the person approved this exact change.
    */
-  const gated = (ctx: ToolContext, change: GatedChange, approval: string | undefined, write: (saleState: string | undefined) => Promise<ToolResult>) =>
+  const gated = (ctx: ToolContext, change: GatedChange, approval: string | undefined, write: (check: LockCheck | undefined) => Promise<ToolResult>) =>
     kit.read(ctx, async () => {
       const gate = await catalogChangeGate(ctx.caller, change, catalogDeps(ctx));
       if (!gate.ok) return kit.errorResult(gate.error);
-      const saleState = gate.value.saleState;
-      if (!gate.value.needsPerson) return kit.write(ctx, () => write(saleState));
+      const check = gate.value.check;
+      if (!gate.value.needsPerson) return kit.write(ctx, () => write(check));
       const subject: ApprovalSubject = {
         action: 'catalog',
         tenantId: ctx.key.tenantId,
@@ -241,7 +241,7 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
         version: 0,
         token: gate.value.fingerprint,
       };
-      return kit.approve(ctx, subject, gate.value.summary, approval, 'changed in the shop', () => write(saleState));
+      return kit.approve(ctx, subject, gate.value.summary, approval, 'changed in the shop', () => write(check));
     });
 
   const defs: Array<ToolDef<z.ZodType>> = [
