@@ -15,7 +15,8 @@ import 'server-only';
 //
 // Idempotent create without a new table (decision 4): the product id is derived from the company, the actor and
 // the caller's idempotency key (SHA-256 shaped as a UUID). A repeat finds that row and answers it with
-// `replayed: true`, completing any field the first call did not get to; a repeat with another title or kind, on
+// `replayed: true`, completing the fields only while nothing changed the product since its create (a first call that
+// failed between the create and its fields); a repeat with another title or kind, on
 // another site, or after the product was deleted is refused as `idempotency_key_reused`. Two calls at once meet the
 // primary key: the loser reads the winner's row and answers it as a replay.
 
@@ -157,23 +158,32 @@ export async function createSiteProduct(
       );
 
     let replayed = false;
+    // A replay applies the fields again only to a product nothing changed since its create (the first call failed
+    // between the create and its fields); a product a person or an agent changed since keeps those changes.
+    let applyFields = hasFields;
     const existing = await productPlacement(scope, id);
     if (existing) {
       if (!sameRequest(existing)) throw reused();
       replayed = true;
+      applyFields = hasFields && existing.untouched;
     } else {
       try {
         await createProduct(scope, base, { siteId: site, id });
+        // Recorded as soon as the product exists, so a failure of the field step below cannot leave it unaudited.
+        await recordCatalogWrite(caller, { siteId: site, tool: 'create_product', productId: id });
       } catch (err) {
         // A concurrent call with the same key won the primary key: answer its product as a replay.
         const raced = await productPlacement(scope, id);
         if (!raced) throw err;
         if (!sameRequest(raced)) throw reused();
         replayed = true;
+        // The winning call applies the fields; this one answers its product as it stands.
+        applyFields = false;
       }
     }
-    const product = hasFields ? await updateProduct(scope, id, fields) : await getProduct(scope, id);
-    return { siteId: site, product: productView(product), replayed, wrote: !replayed || hasFields };
+    const product = applyFields ? await updateProduct(scope, id, fields) : await getProduct(scope, id);
+    // The create's own row is written above; a replay that applied fields again gets one of its own.
+    return { siteId: site, product: productView(product), replayed, wrote: replayed && applyFields };
   });
   return (await audited(caller, result, { tool: 'create_product' })) as CatalogOpsResult<CatalogWriteValue & { replayed: boolean }>;
 }

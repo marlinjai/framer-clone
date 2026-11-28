@@ -10,7 +10,8 @@
 //     audited; set_product_options makes the variants, update_variant prices them, a re-sent option list named
 //     without ids keeps a kept value's variant (id and price), update_product publishes and archives;
 //   - idempotency: the same create again answers the same product (replayed, nothing doubles, no second audit
-//     row), the same key with another title is refused (idempotency_key_reused) and writes nothing;
+//     row), the same key with another title is refused (idempotency_key_reused) and writes nothing, and a late
+//     retry never undoes an edit made since the create;
 //   - a branch id creates in its main site's catalogue;
 //   - the site gate: a product of another site of the same company is not_found, a product shared by every site of
 //     a company not yet assigned is shared_catalogue, a company item of an assigned company is not_found;
@@ -235,6 +236,12 @@ describe('catalogue write tools through the MCP endpoint', () => {
     expect(await refusal(KEY_A, 'create_product', { siteId: popupSite, idempotencyKey: 'ring-0001', title: 'Silver Ring' })).toMatchObject({ code: 'idempotency_key_reused' });
     expect(await productRows(env.appDb, COMPANY_A)).toEqual(rows);
     expect(await auditCount(COMPANY_A)).toBe(audits);
+
+    // The owner edits the product; a late retry of the create (its fields included) answers it and undoes nothing.
+    await ok(KEY_A, 'update_product', { siteId: shopSite, productId: ring, description: 'Owner text.' });
+    const late = await ok(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey: 'ring-0001', title: 'Silver Ring', description: 'Sterling silver.', tags: ['silver'] });
+    expect(late).toMatchObject({ replayed: true, product: { id: ring, description: 'Owner text.', tags: ['silver', 'ring'] } });
+    expect(await auditCount(COMPANY_A)).toBe(audits + 1); // the owner's update only
   });
 
   it('options make the variants, update_variant prices them, and a re-sent list by name keeps a kept value\'s variant', async () => {

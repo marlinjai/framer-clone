@@ -375,18 +375,22 @@ another company's and siteless rows unchanged) and the delete route's unit tests
   test and demo data.
 - **Create is idempotent by its derived id** (decision 4): `createProduct` takes an optional id; the operations
   layer derives it from (company, actor kind and id, idempotency key) by SHA-256, shaped as a version 8 UUID. A
-  repeat that finds the row with the same title, kind and site answers it with `replayed: true` and applies the
-  extra fields again (completing a first call that failed between the create and the fields); anything else (another
+  repeat that finds the row with the same title, kind and site answers it with `replayed: true`; it applies the extra
+  fields again only while nothing changed the product since its create (`updated_at` still equals `created_at`: a
+  first call that failed between the create and the fields), so a late retry never undoes an owner's edit (found by
+  the review); a changed price, status or handle on a repeat is not applied (the tool description says so); anything else (another
   title, kind or site, or a deleted row) is `idempotency_key_reused`. Two calls at once meet the primary key and the
   loser answers the winner's row as a replay.
 - **The fields an agent sets are the plan's list**: no rich-text format, no discount, no images (an image id stays
   the editor's until the photo import has its own line). Every field is validated (`checkProductUpdate`) before the
   product is created, so a refused field leaves no half-made product.
-- **Audit**: `catalog_operation_audits` (public schema, Prisma), one row per write call that changed something:
+- **Audit**: `catalog_operation_audits` (public schema, Prisma), one row per write call that committed:
   company, workspace, tenant group, main site, actor (key id and its non-secret extra ids and label), tool, product
-  and variant ids. No row for a refusal, none for a replay that changed nothing. Written after the commit; a failure
+  and variant ids. No row for a refusal, none for a create repeated without fields (it writes nothing); an update that sets the stored values again still counts (it is a committed write, and telling it apart would cost a read per field for no reader). The create's row is written as soon as the product exists, before its fields are applied, so a failure of that step leaves the create recorded. Written after the commit; a failure
   is logged and never undoes the write (the site operations' rule). Erased with the company's sites and workspaces
-  (`erasure/public.ts`); `rollback.sql` beside the migration for the operator.
+  (`erasure/public.ts`); `rollback.sql` beside the migration for the operator. Known and accepted, as for
+  `site_operation_audits`: a write still running when a company's erasure commits its last batch can leave one row
+  after it (no foreign key to the site); a write starting after the site rows are gone fails its site lookup, and the erasure follows auth-brain's deletion of the company, so its keys stop verifying; a later delivery of the same event deletes nothing again, so such a row is removed by hand (operator).
 - **Writes count against the key's write budget** (one write of a key at a time, the site writes' limiter).
 - **A person's yes before publishing or changing a live price**: still Marlin's (see "Live shop changes"); the
   question went to the coordinator on 2026-11-28 with the default "no extra step". The agent instructions tell an

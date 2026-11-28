@@ -143,21 +143,28 @@ export function checkProductUpdate(input: UpdateProductInput): void {
 
 /**
  * Where a product id stands in the company's catalogue, deleted rows included: its main site (null for a row without
- * one), its title and kind, and whether it is deleted. Null when the company has no product with this id. For the
+ * one), its title and kind, whether it is deleted, and whether it is untouched since its create. Null when the company has no product with this id. For the
  * agent tools' site gate and idempotency check (src/server/catalogOps), which must see a row getProduct hides.
  */
 export async function productPlacement(
   scope: CatalogScope,
   productId: string,
-): Promise<{ siteId: string | null; title: string; kind: 'physical' | 'service'; deleted: boolean } | null> {
+): Promise<{ siteId: string | null; title: string; kind: 'physical' | 'service'; deleted: boolean; untouched: boolean } | null> {
   const row = await scope.db
     .selectFrom('product')
-    .select(['site_id', 'title', 'kind', 'deleted_at'])
+    .select(['site_id', 'title', 'kind', 'deleted_at', 'created_at', 'updated_at'])
     .where('tenant_id', '=', scope.tenantId)
     .where('id', '=', productId)
     .executeTakeFirst();
   if (!row) return null;
-  return { siteId: row.site_id, title: row.title, kind: row.kind === 'service' ? 'service' : 'physical', deleted: row.deleted_at !== null };
+  return {
+    siteId: row.site_id,
+    title: row.title,
+    kind: row.kind === 'service' ? 'service' : 'physical',
+    deleted: row.deleted_at !== null,
+    // Nothing changed it since createProduct stamped both times alike (every write of the catalogue moves updated_at).
+    untouched: new Date(row.updated_at).getTime() === new Date(row.created_at).getTime(),
+  };
 }
 
 // --- one product ------------------------------------------------------------

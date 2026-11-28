@@ -187,7 +187,7 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
       name: 'create_product',
       title: 'Create a shop product',
       description:
-        "Adds a product or service to a site's shop catalogue, as a draft unless status is published. A physical product starts with one variant with a generated SKU and tracked stock (set options with set_product_options for sizes or colours); a service has one variant without stock. The other fields (description, tax class, tags, SEO and so on) can be given here too. Requires an owner or admin key. Repeat with the same idempotencyKey after a timeout: the answer is the same product with replayed true, never a second one.",
+        "Adds a product or service to a site's shop catalogue, as a draft unless status is published. A physical product starts with one variant with a generated SKU and tracked stock (set options with set_product_options for sizes or colours); a service has one variant without stock. The other fields (description, tax class, tags, SEO and so on) can be given here too. Requires an owner or admin key. Repeat with the same idempotencyKey after a timeout: the answer is the same product with replayed true, never a second one. A repeat answers the product as it is: it never undoes a change made since, and never applies a changed price, status or handle (use update_product and update_variant for those); one with another title or kind is refused.",
       args: createArgs,
       annotations: { ...WRITE_ANNOTATIONS, idempotentHint: true },
       run: (ctx, args) => kit.write(ctx, async () => answer(await createSiteProduct(ctx.caller, args as CreateSiteProductInput, catalogDeps(ctx)))),
@@ -205,7 +205,7 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
       name: 'set_product_options',
       title: "Set a product's options",
       description:
-        `Replaces a physical product's options (at most ${MAX_OPTIONS}, for example Size and Colour) and so its variants, one per combination (at most 100). Send the full list each time. Options and values are matched to the stored ones by name (or id), so a value kept keeps its variant's price, stock and SKU; a value left out removes its variant. New variants start without a price: set it with update_variant.`,
+        `Replaces a physical product's options (at most ${MAX_OPTIONS}, for example Size and Colour) and so its variants, one per combination (at most 100). Send the full list each time. Options and values are matched to the stored ones by name (or id), so a value kept keeps its variant's price, stock and SKU; a value left out removes its variant. A new variant starts with the price, stock tracking and backorder setting of a kept variant (or of the product's first variant), a generated SKU and no stock: change each with update_variant.`,
       args: optionsArgs,
       annotations: { ...WRITE_ANNOTATIONS, destructiveHint: true, idempotentHint: true },
       run: (ctx, args) =>
