@@ -351,6 +351,9 @@ describe('catalogue write tools through the MCP endpoint', () => {
 
     expect(stockOf((await ok(KEY_A, 'set_stock', { siteId: shopSite, productId: ring, variantId: variant.id, available: 5 })).product)).toBe(5);
     const audits = await auditCount(COMPANY_A);
+    // Setting the count it already has books nothing and leaves no audit row.
+    expect(stockOf((await ok(KEY_A, 'set_stock', { siteId: shopSite, productId: ring, variantId: variant.id, available: 5 })).product)).toBe(5);
+    expect(await auditCount(COMPANY_A)).toBe(audits);
     const delivery = await ok(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 3, idempotencyKey: 'delivery-0017' });
     expect(delivery).toMatchObject({ replayed: false });
     expect(stockOf(delivery.product)).toBe(8);
@@ -374,6 +377,11 @@ describe('catalogue write tools through the MCP endpoint', () => {
     });
     expect((await movements()).length).toBe(2);
     expect(await auditCount(COMPANY_A)).toBe(audits + 1);
+    // A retry after tracking was turned off still reports the change it booked.
+    await ok(KEY_A, 'update_variant', { siteId: shopSite, productId: ring, variantId: variant.id, manageInventory: false });
+    expect(await ok(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 3, idempotencyKey: 'delivery-0017' })).toMatchObject({ replayed: true });
+    await ok(KEY_A, 'update_variant', { siteId: shopSite, productId: ring, variantId: variant.id, manageInventory: true });
+    expect((await movements()).length).toBe(2);
 
     // An untracked variant (a service) has no stock to move.
     const service = (await ok(KEY_A, 'list_products', { siteId: shopSite, q: 'sizing' })).items[0];

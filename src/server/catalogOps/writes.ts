@@ -38,7 +38,7 @@ import {
   type UpdateProductInput,
 } from '@/server/catalog/repository/products';
 import { setOptions, updateVariant, type VariantInput } from '@/server/catalog/repository/variants';
-import { adjustVariantStock, setVariantStock } from '@/server/catalog/repository/stock';
+import { adjustVariantStock, setVariantStockChange } from '@/server/catalog/repository/stock';
 import type { CatalogScope } from '@/server/catalog/scope';
 
 import { recordCatalogWrite, type CatalogAuditEntry } from './audit';
@@ -303,7 +303,9 @@ export async function setSiteStock(
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     await productOfSite(scope, input.productId, site);
-    return written(site, await setVariantStock(scope, input.productId, input.variantId, input.available));
+    const set = await setVariantStockChange(scope, input.productId, input.variantId, input.available);
+    // A count already in stock books nothing, and so leaves no audit row.
+    return { siteId: site, product: productView(set.product), wrote: set.booked };
   });
   return audited(caller, result, { tool: 'set_stock', variantId: input.variantId });
 }

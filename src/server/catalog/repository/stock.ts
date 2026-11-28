@@ -86,8 +86,19 @@ async function lockedStock(trx: Db, scope: CatalogScope, productId: string, vari
     .where('deleted_at', 'is', null)
     .executeTakeFirst();
   if (!item) {
-    item = { id: randomUUID() };
-    await trx.insertInto('inventory_item').values({ id: item.id, sku: variant.sku, title: variant.title, updated_at: now }).execute();
+    // Two first edits of a fresh SKU at once: the second meets the partial unique index (inventory_item_sku_active_key)
+    // and takes the record the first made, instead of failing as a duplicate SKU.
+    await trx
+      .insertInto('inventory_item')
+      .values({ id: randomUUID(), sku: variant.sku, title: variant.title, updated_at: now })
+      .onConflict((oc) => oc.column('sku').where('deleted_at', 'is', null).doNothing())
+      .execute();
+    item = await trx
+      .selectFrom('inventory_item')
+      .select('id')
+      .where('sku', '=', variant.sku)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirstOrThrow();
   }
   const locationId = await defaultLocation(trx);
   await trx
@@ -140,9 +151,20 @@ async function bookAdjust(
 
 /** Set one variant's available stock to `available` units (see the file header). */
 export async function setVariantStock(scope: CatalogScope, productId: string, variantId: string, available: number): Promise<ProductDetail> {
+  return (await setVariantStockChange(scope, productId, variantId, available)).product;
+}
+
+/** setVariantStock, also saying whether a movement was booked (false when the stock already was `available`). */
+export async function setVariantStockChange(
+  scope: CatalogScope,
+  productId: string,
+  variantId: string,
+  available: number,
+): Promise<{ product: ProductDetail; booked: boolean }> {
   const parsed = stockInput.safeParse(available);
   if (!parsed.success) throw invalid(parsed.error.issues.map((i) => ({ ...i, path: ['available'] })));
   const target = parsed.data;
+  let booked = false;
   await withDbErrors(() =>
     reserveTransaction(scope.db, async (trx) => {
       const stock = await lockedStock(trx, scope, productId, variantId);
@@ -150,9 +172,10 @@ export async function setVariantStock(scope: CatalogScope, productId: string, va
       if (delta === 0) return;
       await bookAdjust(trx, scope, stock, variantId, delta, `catalog-stock:${randomUUID()}`);
       await touchProduct(trx, scope, productId);
+      booked = true;
     }),
   );
-  return getProduct(scope, productId);
+  return { product: await getProduct(scope, productId), booked };
 }
 
 const deltaInput = z
@@ -196,6 +219,9 @@ export async function adjustVariantStock(
     });
   };
 
+  // A replay is answered before the variant is checked, so a retry after tracking was turned off (or the SKU cleared)
+  // still reports the change it booked; the check is repeated after the locks for a call racing this one.
+  if (await booked(scope.db)) return { product: await getProduct(scope, productId), replayed: true };
   let replayed = false;
   try {
     await withDbErrors(() =>
@@ -211,6 +237,10 @@ export async function adjustVariantStock(
         }
         if (stock.current + change > MAX_STOCK) throw invalidField('delta', `at most ${MAX_STOCK} units`);
         await bookAdjust(trx, scope, stock, variantId, change, requestId);
+        // The ledger answers a request id it already holds with a silent no-op. Another variant's call with the same
+        // key (other level rows, so not serialised by the locks above) may have committed since the read: the row
+        // under the request id must be this change, else IDEMPOTENCY_KEY_REUSED rolls this transaction back.
+        await booked(trx);
         await touchProduct(trx, scope, productId);
       }),
     );

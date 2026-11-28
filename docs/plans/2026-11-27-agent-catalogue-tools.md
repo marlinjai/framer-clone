@@ -412,7 +412,16 @@ another company's and siteless rows unchanged) and the delete route's unit tests
 - **Limits**: a delta of zero is `invalid_input`; the available stock cannot go below zero (`invalid_input`, a
   sentence with the units available) nor above the catalogue's maximum; below what open orders reserved is
   `stock_below_reserved`, as in the editor. `set_stock` is the editor's declarative "set available to N".
-- **Audit**: one row per booked change (`adjust_stock`, `set_stock`, with the variant id); none for a replay.
+- **Audit**: one row per booked change (`adjust_stock`, `set_stock`, with the variant id); none for a replay, none for
+  a `set_stock` to the count already in stock.
+- **Review fixes (2026-11-28)**: two calls with one key on two variants (different level rows, so not serialised by
+  the locks) could let the second be swallowed by the ledger's silent no-op on a known request id; the row under the
+  request id is now re-read inside the transaction after booking and must be this change (a deterministic test of that
+  race is not practical; the sequential refusal is tested). A replay is answered before the variant's checks, so a
+  retry after tracking was turned off still reports its change. Two first edits of a fresh SKU at once share one stock
+  record instead of failing as a duplicate SKU. A delivery smaller than a backlog cannot occur: 001 keeps reserved at
+  or below stocked, so available is never negative. A stock record left behind by a freed SKU is older than this slice
+  and has its own ROADMAP line.
 
 ## Proof
 
