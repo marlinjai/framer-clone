@@ -23,7 +23,7 @@
 // `description` is always derived from the format.
 
 import { randomUUID } from 'node:crypto';
-import { sql, type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool } from 'kysely';
+import { sql, type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, type Transaction } from 'kysely';
 import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
 import { z } from 'zod';
 
@@ -454,10 +454,16 @@ export async function insertProduct(
  * only while it has no options and one variant (KIND_LOCKED otherwise), and its
  * variant then stops tracking stock.
  */
-export async function updateProduct(scope: CatalogScope, productId: string, input: UpdateProductInput): Promise<ProductDetail> {
-  await writeProductFields(scope, productId, input, false);
+export async function updateProduct(scope: CatalogScope, productId: string, input: UpdateProductInput, guard?: ProductGuard): Promise<ProductDetail> {
+  await writeProductFields(scope, productId, input, false, guard);
   return getProduct(scope, productId);
 }
+
+/**
+ * A check a caller runs under the product's row lock, before anything is written (the agent tools' live shop
+ * confirmation: src/server/catalogOps/liveGate.ts); throwing refuses the write.
+ */
+export type ProductGuard = (trx: Transaction<CommerceDB>) => Promise<void>;
 
 /**
  * updateProduct only while nothing changed the product since its create, checked under the product's row lock, so a
@@ -467,13 +473,20 @@ export async function updateProductIfUntouched(scope: CatalogScope, productId: s
   return writeProductFields(scope, productId, input, true);
 }
 
-async function writeProductFields(scope: CatalogScope, productId: string, input: UpdateProductInput, onlyUntouched: boolean): Promise<boolean> {
+async function writeProductFields(
+  scope: CatalogScope,
+  productId: string,
+  input: UpdateProductInput,
+  onlyUntouched: boolean,
+  guard?: ProductGuard,
+): Promise<boolean> {
   const parsed = updateInput.safeParse(input);
   if (!parsed.success) throw invalid(parsed.error.issues);
   const args = parsed.data;
   return withDbErrors(() =>
     scope.db.transaction().execute(async (trx) => {
       await lockProduct(trx, scope, productId);
+      if (guard) await guard(trx);
       const current = await trx
         .selectFrom('product')
         .select(['title', 'product_type', 'tags', 'description', 'kind', 'created_at', 'updated_at'])

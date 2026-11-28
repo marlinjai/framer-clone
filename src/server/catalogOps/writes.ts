@@ -40,6 +40,8 @@ import {
 import { setOptions, updateVariant, type VariantInput } from '@/server/catalog/repository/variants';
 import { adjustVariantStock, setVariantStockChange } from '@/server/catalog/repository/stock';
 import type { CatalogScope } from '@/server/catalog/scope';
+import { productSaleState } from '@/server/catalog/repository/saleState';
+import type { ProductGuard } from '@/server/catalog/repository/products';
 
 import { recordCatalogWrite, type CatalogAuditEntry } from './audit';
 import { CatalogOpsRefusal, productView, runOnSite, type AgentProduct, type CatalogOpsDeps, type CatalogOpsResult } from './index';
@@ -120,13 +122,34 @@ export async function productOfSite(scope: CatalogScope, productId: string, site
 }
 
 /** The audit row of a write that went through; a refusal writes none. */
-async function audited(
+/**
+ * The live shop gate's check under the product's row lock (src/server/catalogOps/liveGate.ts): the product's sale
+ * state must still be the one the gate read and the person was shown. None when the caller passed none.
+ */
+export function saleStateGuard(scope: CatalogScope, productId: string, expected: string | undefined): ProductGuard | undefined {
+  if (expected === undefined) return undefined;
+  return async (trx) => {
+    const now = await productSaleState(trx, scope, productId);
+    if (now.digest !== expected) {
+      throw new CatalogOpsRefusal(
+        'product_changed',
+        'the product changed (its status, prices or options) while this call was checked or approved; read it again and repeat the call',
+        { productId },
+      );
+    }
+  };
+}
+
+async function audited<T extends CatalogWriteValue & { wrote?: boolean }>(
   caller: SiteOpsCaller,
-  result: CatalogOpsResult<CatalogWriteValue>,
+  result: CatalogOpsResult<T>,
   entry: Omit<CatalogAuditEntry, 'siteId' | 'productId'>,
-): Promise<CatalogOpsResult<CatalogWriteValue>> {
-  if (result.ok) await recordCatalogWrite(caller, { ...entry, siteId: result.value.siteId, productId: result.value.product.id });
-  return result;
+): Promise<CatalogOpsResult<Omit<T, 'wrote'>>> {
+  if (!result.ok) return result;
+  const { wrote, ...value } = result.value;
+  // `wrote: false`: the call booked nothing (a stock replay, a count already in stock), so it leaves no row.
+  if (wrote !== false) await recordCatalogWrite(caller, { ...entry, siteId: value.siteId, productId: value.product.id });
+  return { ok: true, value };
 }
 
 /** An insert refused by a unique index: the primary key, or a handle or SKU another call took, as mapped or as the database sent it. */
@@ -204,13 +227,15 @@ export async function updateSiteProduct(
   caller: SiteOpsCaller,
   input: UpdateSiteProductInput,
   deps: CatalogOpsDeps = {},
+  /** The sale state the live shop gate read (./liveGate.ts), checked again under the product's row lock. */
+  expectedSaleState?: string,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const { siteId, productId, ...rest } = input;
   const fields = fieldsOf(rest);
   const result = await runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     checkProductUpdate(fields);
     await productOfSite(scope, productId, site);
-    return written(site, await updateProduct(scope, productId, fields));
+    return written(site, await updateProduct(scope, productId, fields, saleStateGuard(scope, productId, expectedSaleState)));
   });
   return audited(caller, result, { tool: 'update_product' });
 }
@@ -241,11 +266,15 @@ export async function setSiteProductOptions(
   caller: SiteOpsCaller,
   input: { siteId: string; productId: string; options: AgentOptionInput[] },
   deps: CatalogOpsDeps = {},
+  expectedSaleState?: string,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     await productOfSite(scope, input.productId, site);
     const current = await getProduct(scope, input.productId);
-    return written(site, await setOptions(scope, input.productId, withStoredIds(current.options, input.options)));
+    return written(
+      site,
+      await setOptions(scope, input.productId, withStoredIds(current.options, input.options), saleStateGuard(scope, input.productId, expectedSaleState)),
+    );
   });
   return audited(caller, result, { tool: 'set_product_options' });
 }
@@ -257,12 +286,13 @@ export async function updateSiteVariant(
   caller: SiteOpsCaller,
   input: { siteId: string; productId: string; variantId: string } & AgentVariantInput,
   deps: CatalogOpsDeps = {},
+  expectedSaleState?: string,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const { siteId, productId, variantId, ...rest } = input;
   const fields: VariantInput = fieldsOf(rest);
   const result = await runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     await productOfSite(scope, productId, site);
-    return written(site, await updateVariant(scope, productId, variantId, fields));
+    return written(site, await updateVariant(scope, productId, variantId, fields, saleStateGuard(scope, productId, expectedSaleState)));
   });
   return audited(caller, result, { tool: 'update_variant', variantId });
 }
@@ -290,9 +320,7 @@ export async function adjustSiteStock(
     const moved = await adjustVariantStock(scope, input.productId, input.variantId, input.delta, stockRequestId(caller, input.idempotencyKey));
     return { siteId: site, product: productView(moved.product), replayed: moved.replayed, wrote: !moved.replayed };
   });
-  return (await audited(caller, result, { tool: 'adjust_stock', variantId: input.variantId })) as CatalogOpsResult<
-    CatalogWriteValue & { replayed: boolean }
-  >;
+  return audited(caller, result, { tool: 'adjust_stock', variantId: input.variantId });
 }
 
 /** Set a variant's available stock to `available` units (declarative: a repeat changes nothing). */

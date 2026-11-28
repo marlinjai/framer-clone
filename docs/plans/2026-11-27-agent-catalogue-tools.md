@@ -172,17 +172,26 @@ counted: a draft site of such a company is asked too, which errs towards asking.
 published from draft or archived; `update_variant` that changes the price or compare-at price of a published product's
 variant; `set_product_options` on a published product (it adds or removes buyable variants with their prices). Not
 asked: drafts, texts, tax and SEO fields, archiving (takes off sale), stock. The approval (kind `catalog`) is bound to
-the SHA-256 fingerprint of exactly that change (tool, site, product, variant, values), not to the site document's
-version, expires after five minutes and is spent once; another change with the same approval id gets a new request.
-The gate writes nothing; after the yes the write checks everything again. A product published by someone else between
-the gate and the write is not asked about again: whoever published it chose to sell it.
+the SHA-256 fingerprint of exactly that change (tool, site, product, variant, values) plus, for an existing product, its
+sale state (status, every variant's price and compare-at price, the options: `productSaleState`,
+`src/server/catalog/repository/saleState.ts`), not to the site document's version; it expires after five minutes and
+is spent once; another change with the same approval id gets a new request. A publish's summary names the prices it
+publishes at. The gate writes nothing; every write of an existing product then checks under the product's row lock
+that the sale state is still the one the gate read, and refuses with `product_changed` otherwise. So a price changed
+on a draft after the person's yes cannot go live under that yes (the publish is asked again, with the new price), and
+a price change that passed the gate while the product was a draft cannot land after a publish that raced it (found by
+the access review of 2026-11-28).
 
 **How it is tested**: `mcp-catalog-writes.itest.ts`, through the real route, with the platform's Stripe keys stubbed
 as live (built at run time) or test keys: pre-launch nothing is asked; with `charges_enabled` the four changes answer
 `approvalRequired` and write nothing (rows counted), the person's approval of exactly that change lets the repeat
 through, an approval of another price does not; drafts, texts, stock and archiving are not asked; on test keys nothing
 is asked; with the account switched off a paid demo order does not count and a paid Stripe order of the site does.
-`approvals.test.ts` proves the approval survives a page edit while the person decides and fits no other fingerprint.
+The same test changes a draft's price after the publish was approved (the approval no longer fits, the summary shows
+the new price, nothing is published) and runs a write against a sale state that changed meanwhile (`product_changed`,
+the other price kept); both were mutation-checked by removing the sale state from the fingerprint and the check under
+the lock. `approvals.test.ts` proves the approval survives a page edit while the person decides and fits no other
+fingerprint.
 
 ## Decided here (say so if you disagree)
 

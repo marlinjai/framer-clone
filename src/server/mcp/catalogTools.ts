@@ -226,11 +226,12 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
    * A change the live shop rule may hold for a person's yes (src/server/catalogOps/liveGate.ts): the gate's checks
    * under the read budget, then the write at once, or after the person approved this exact change.
    */
-  const gated = (ctx: ToolContext, change: GatedChange, approval: string | undefined, write: () => Promise<ToolResult>) =>
+  const gated = (ctx: ToolContext, change: GatedChange, approval: string | undefined, write: (saleState: string | undefined) => Promise<ToolResult>) =>
     kit.read(ctx, async () => {
       const gate = await catalogChangeGate(ctx.caller, change, catalogDeps(ctx));
       if (!gate.ok) return kit.errorResult(gate.error);
-      if (!gate.value.needsPerson) return kit.write(ctx, write);
+      const saleState = gate.value.saleState;
+      if (!gate.value.needsPerson) return kit.write(ctx, () => write(saleState));
       const subject: ApprovalSubject = {
         action: 'catalog',
         tenantId: ctx.key.tenantId,
@@ -240,7 +241,7 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
         version: 0,
         token: gate.value.fingerprint,
       };
-      return kit.approve(ctx, subject, gate.value.summary, approval, 'changed in the shop', write);
+      return kit.approve(ctx, subject, gate.value.summary, approval, 'changed in the shop', () => write(saleState));
     });
 
   const defs: Array<ToolDef<z.ZodType>> = [
@@ -291,7 +292,7 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
       run: (ctx, args) => {
         const a = args as UpdateSiteProductInput & { approvalId?: string };
         const input = withoutApproval(a);
-        return gated(ctx, { tool: 'update_product', args: input }, a.approvalId, async () => answer(await updateSiteProduct(ctx.caller, input, catalogDeps(ctx))));
+        return gated(ctx, { tool: 'update_product', args: input }, a.approvalId, async (state) => answer(await updateSiteProduct(ctx.caller, input, catalogDeps(ctx), state)));
       },
     },
     {
@@ -305,8 +306,8 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
       run: (ctx, args) => {
         const a = args as { siteId: string; productId: string; options: AgentOptionInput[]; approvalId?: string };
         const input = withoutApproval(a);
-        return gated(ctx, { tool: 'set_product_options', args: input }, a.approvalId, async () =>
-          answer(await setSiteProductOptions(ctx.caller, input, catalogDeps(ctx))),
+        return gated(ctx, { tool: 'set_product_options', args: input }, a.approvalId, async (state) =>
+          answer(await setSiteProductOptions(ctx.caller, input, catalogDeps(ctx), state)),
         );
       },
     },
@@ -321,7 +322,7 @@ export function catalogToolDefs(kit: CatalogToolKit): ToolDef[] {
       run: (ctx, args) => {
         const a = args as Parameters<typeof updateSiteVariant>[1] & { approvalId?: string };
         const input = withoutApproval(a);
-        return gated(ctx, { tool: 'update_variant', args: input }, a.approvalId, async () => answer(await updateSiteVariant(ctx.caller, input, catalogDeps(ctx))));
+        return gated(ctx, { tool: 'update_variant', args: input }, a.approvalId, async (state) => answer(await updateSiteVariant(ctx.caller, input, catalogDeps(ctx), state)));
       },
     },
     {

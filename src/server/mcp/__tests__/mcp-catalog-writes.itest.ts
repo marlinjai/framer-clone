@@ -71,7 +71,9 @@ import { clearKeyCache } from '@/lib/auth-machine';
 import { POST } from '@/app/api/mcp/route';
 import { newTenantId, openBooksEnv, provisionAnotherGroup, type BooksEnv } from '@/server/books/__tests__/booksFixtures';
 import { createProduct, updateProduct, updateProductIfUntouched } from '@/server/catalog/repository/products';
-import { idempotentProductId } from '@/server/catalogOps/writes';
+import { idempotentProductId, saleStateGuard } from '@/server/catalogOps/writes';
+import { productSaleState } from '@/server/catalog/repository/saleState';
+import { updateVariant } from '@/server/catalog/repository/variants';
 import { catalogScope } from '@/server/catalog/scope';
 import { toJsonb } from '@/server/books/snapshots';
 import { getApprovalStore } from '@/server/mcp/approvals';
@@ -347,8 +349,8 @@ describe('catalogue write tools through the MCP endpoint', () => {
   });
 
   it('stock: set and adjust book through the ledger, a repeat books nothing, a reused key or a change below zero is refused', async () => {
-    const product = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product;
-    const variant = product.variants.find((v: { sku: string | null }) => v.sku === `RING-54-${tag}`);
+    const ring = await shopRing('stock-0001');
+    const variant = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product.variants[0];
     const movements = () =>
       env.appDb
         .selectFrom('stock_movement')
@@ -446,6 +448,28 @@ describe('catalogue write tools through the MCP endpoint', () => {
       siteId: siteOfC, idempotencyKey: 'c-live-0002', title: 'C Brooch', price: 4000, status: 'published', approvalId: asked.approvalId,
     });
     expect(made.product).toMatchObject({ title: 'C Brooch', status: 'published' });
+
+    // The yes is for the prices it was shown: a price changed on the draft after the yes makes the approval fit no
+    // longer, and the publish is asked again (with the new price in the summary).
+    const pin = await ok(KEY_C, 'create_product', { siteId: siteOfC, idempotencyKey: 'c-live-0004', title: 'C Pin', price: 3000 });
+    const pinVariant = pin.product.variants[0].id;
+    const publishPin = await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: pin.product.id, status: 'published' });
+    expect(publishPin).toMatchObject({ approvalRequired: true });
+    expect(publishPin.summary).toContain('30.00 EUR');
+    getApprovalStore().decide(publishPin.approvalId, 'person-c', 'approve');
+    expect((await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: pin.product.id, variantId: pinVariant, price: 1 })).product.variants[0].price).toBe(1);
+    const again = await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: pin.product.id, status: 'published', approvalId: publishPin.approvalId });
+    expect(again).toMatchObject({ approvalRequired: true });
+    expect(again.summary).toContain('0.01 EUR');
+    expect((await ok(KEY_C, 'get_product', { siteId: siteOfC, productId: pin.product.id })).product.status).toBe('draft');
+    // A write checked against a sale state that changed meanwhile (a call racing it) is refused under the lock.
+    const scopeC = catalogScope(otherDb, groupTwo, COMPANY_C);
+    const seen = await productSaleState(scopeC.db, scopeC, pin.product.id);
+    await updateVariant(scopeC, pin.product.id, pinVariant, { price: 2 });
+    await expect(updateVariant(scopeC, pin.product.id, pinVariant, { price: 3 }, saleStateGuard(scopeC, pin.product.id, seen.digest))).rejects.toMatchObject({
+      code: 'product_changed',
+    });
+    expect((await productSaleState(scopeC.db, scopeC, pin.product.id)).variants[0].price).toBe(2);
 
     // A live price change is asked; an approval of 4500 does not carry 4600.
     const necklace = early.product;

@@ -14,13 +14,17 @@ import 'server-only';
 //
 // This runs the same checks as the write (editSite, the site, the site gate) and writes nothing. The tool then asks
 // the person through the site publish confirmation (a dialog, or an approval link) bound to the fingerprint of the
-// exact change, and the write runs only after the yes, checking everything again. A product published by someone
-// else between this check and the write is not asked about again: the person who published it chose to sell it.
+// exact change, which for an existing product includes its sale state (status, prices, options:
+// src/server/catalog/repository/saleState.ts). Every write of an existing product, asked or not, then checks under
+// the product's row lock that the sale state is still the one this gate read (`product_changed` otherwise): a price
+// changed after the person's yes cannot go live under it, and a price change that passed the gate while the product
+// was a draft cannot land after a publish that raced it.
 
 import { createHash } from 'node:crypto';
 
 import type { SiteOpsCaller } from '@/lib/siteOps/types';
 import { getProduct } from '@/server/catalog/repository/products';
+import { productSaleState } from '@/server/catalog/repository/saleState';
 import { shopTakesRealOrders } from '@/server/catalog/repository/liveShop';
 import { isStripeTestMode, stripeConfig } from '@/server/commerce/payment/stripe/client';
 
@@ -35,9 +39,11 @@ export type GatedChange =
   | { tool: 'update_variant'; args: { siteId: string; productId: string; variantId: string } & AgentVariantInput };
 
 export type GateAnswer =
-  | { needsPerson: false }
+  | { needsPerson: false; saleState?: string }
   | {
       needsPerson: true;
+      /** The product's sale state the person is shown (existing products): the write checks it again under the lock. */
+      saleState?: string;
       /** The main site whose shop changes (the approval link's project). */
       siteId: string;
       /** What the person is shown. */
@@ -62,8 +68,13 @@ const euros = (cents: number | null | undefined) => (cents === null || cents ===
 /** A short, bounded rendering of a name an author typed (the summary is shown, never run). */
 const named = (text: string) => `"${text.replace(/\s+/g, ' ').trim().slice(0, 80)}"`;
 
-export function changeFingerprint(change: GatedChange, mainSiteId: string): string {
-  const args: Record<string, unknown> = { ...change.args, siteId: mainSiteId };
+/**
+ * The fingerprint of exactly this change: the tool, its arguments with the main site, and for an existing product its
+ * sale state (status, every variant's prices, the options), so an approval fits nothing else, and a price changed
+ * after the person's yes makes it fit no longer.
+ */
+export function changeFingerprint(change: GatedChange, mainSiteId: string, saleState?: string): string {
+  const args: Record<string, unknown> = { ...change.args, siteId: mainSiteId, ...(saleState ? { saleState } : {}) };
   delete args.approvalId;
   const canonical = JSON.stringify(Object.keys(args).sort().map((k) => [k, args[k]]));
   return createHash('sha256').update(`${change.tool}\u0000${canonical}`).digest('hex');
@@ -73,6 +84,7 @@ export function changeFingerprint(change: GatedChange, mainSiteId: string): stri
 export async function catalogChangeGate(caller: SiteOpsCaller, change: GatedChange, deps: LiveGateDeps = {}): Promise<CatalogOpsResult<GateAnswer>> {
   return runOnSite(caller, change.args.siteId, 'editSite', deps, async ({ scope, siteId }) => {
     let summary: string | null = null;
+    let saleState: string | undefined;
     if (change.tool === 'create_product') {
       if (change.args.status === 'published') {
         summary = `Create and publish the product ${named(change.args.title)} at ${euros(change.args.price ?? null)} in this site's shop, which takes real orders? Buyers can order it at once.`;
@@ -80,11 +92,15 @@ export async function catalogChangeGate(caller: SiteOpsCaller, change: GatedChan
     } else {
       await productOfSite(scope, change.args.productId, siteId);
       const product = await getProduct(scope, change.args.productId);
+      const state = await productSaleState(scope.db, scope, change.args.productId);
+      saleState = state.digest;
       if (change.tool === 'update_product') {
-        if (change.args.status === 'published' && product.status !== 'published') {
-          summary = `Publish the product ${named(product.title)} in this site's shop, which takes real orders? Buyers can order it at once.`;
+        if (change.args.status === 'published' && state.status !== 'published') {
+          const prices = state.variants.map((v) => (v.sku ? `${named(v.sku)} ${euros(v.price)}` : euros(v.price))).slice(0, 12).join(', ');
+          const more = state.variants.length > 12 ? ` and ${state.variants.length - 12} more variants` : '';
+          summary = `Publish the product ${named(product.title)} at ${prices}${more} in this site's shop, which takes real orders? Buyers can order it at once at these prices.`;
         }
-      } else if (product.status === 'published') {
+      } else if (state.status === 'published') {
         if (change.tool === 'set_product_options') {
           const list = change.args.options.map((o) => `${o.title}: ${o.values.map((v) => (typeof v === 'string' ? v : v.value)).join(', ')}`).join('; ');
           summary = `Change the options of the published product ${named(product.title)} to ${list ? named(list) : 'none'} in this site's shop, which takes real orders? Buyable variants are added or removed at once.`;
@@ -103,8 +119,8 @@ export async function catalogChangeGate(caller: SiteOpsCaller, change: GatedChan
         }
       }
     }
-    if (summary === null) return { needsPerson: false } as GateAnswer;
-    if (!(await shopTakesRealOrders(scope, siteId, (deps.liveStripeKeys ?? platformOnLiveStripeKeys)()))) return { needsPerson: false } as GateAnswer;
-    return { needsPerson: true, siteId, summary, fingerprint: changeFingerprint(change, siteId) } as GateAnswer;
+    if (summary === null) return { needsPerson: false, saleState } as GateAnswer;
+    if (!(await shopTakesRealOrders(scope, siteId, (deps.liveStripeKeys ?? platformOnLiveStripeKeys)()))) return { needsPerson: false, saleState } as GateAnswer;
+    return { needsPerson: true, siteId, summary, saleState, fingerprint: changeFingerprint(change, siteId, saleState) } as GateAnswer;
   });
 }
