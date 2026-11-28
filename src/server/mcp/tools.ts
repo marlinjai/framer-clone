@@ -1133,7 +1133,7 @@ export const TOOLS: ToolDef[] = [
       ),
   }),
   // The shop catalogue of a site (./catalogTools.ts).
-  ...catalogToolDefs({ read, toolResult, errorResult }),
+  ...catalogToolDefs({ read, write: (ctx, run) => limited(ctx.limits.writes, ctx, 'write', run), toolResult, errorResult }),
 ];
 
 // ---------- what tools/list answers ----------

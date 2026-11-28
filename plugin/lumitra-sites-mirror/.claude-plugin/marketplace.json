@@ -9,8 +9,8 @@
     {
       "name": "lumitra-sites",
       "source": "./",
-      "version": "0.4.0",
-      "description": "Build, edit and publish websites in Lumitra Sites (app.lumitra.co) from Claude Code: small validated batches with a version lock, a browser check of the preview, and publishing only with the person's own approval.",
+      "version": "0.5.0",
+      "description": "Build, edit and publish websites in Lumitra Sites (app.lumitra.co) from Claude Code: small validated batches with a version lock, a browser check of the preview, publishing only with the person's own approval, and a site's shop products added and changed.",
       "author": {
         "name": "Marlin Jai Pohl",
         "url": "https://lumitra.co"

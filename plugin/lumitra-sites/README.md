@@ -36,6 +36,10 @@ It ships five components, discovered at the fixed locations the spec defines:
 | `rollback` | Serve an earlier published version again, with the person's approval. |
 | `list_products` | The products a site's shop sells: title, kind, status, variant count, price range in cents, stock. Read only. |
 | `get_product` | One shop product with its options, variants, prices in cents, stock, tax class and images. Read only. |
+| `create_product` | Adds a product or service to the site's shop catalogue, as a draft by default. Needs an owner or admin key and your own `idempotencyKey`; a repeat with the same key answers the same product. |
+| `update_product` | Changes a product's fields or status (draft, published, archived). Only the site's own products. |
+| `set_product_options` | Sets a product's options (at most three) and so its variants; values named as before keep their prices, stock and SKUs. |
+| `update_variant` | Changes one variant's SKU, barcode, price, compare-at price, stock tracking or backorder. |
 
 ### Branch tools
 

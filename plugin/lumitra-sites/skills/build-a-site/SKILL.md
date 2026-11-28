@@ -24,7 +24,9 @@ person approves.
   your client's confirmation dialog or on the approval page with their own editor sign-in. Never
   open an approval link yourself, never click its button in a browser you drive, never ask the
   person for their password or a sign-in code.
-- **Small batches, always on the version you last saw.** Every write names `expectedVersion`.
+- **Small batches, always on the version you last saw.** Every write to the site's content names
+  `expectedVersion` (the shop catalogue writes `create_product`, `update_product`,
+  `set_product_options` and `update_variant` take none).
 
 ## 1. Brief
 
@@ -77,7 +79,10 @@ Motion follows these rules, without exception:
    through `nextCursor`.
 5. When the site sells something, `list_products` and `get_product` (with the `siteId`) show its
    shop catalogue: products, variants, prices in cents and stock. Use their real titles and prices
-   in the pages you write. These tools only read: a person changes products in the editor's Catalog.
+   in the pages you write. With an owner or admin key you can also add and change products
+   (`create_product`, `update_product`, `set_product_options`, `update_variant`): make them as drafts,
+   always with your own `idempotencyKey`, and publish them only when the person asks. Stock levels and
+   photos stay with the person in the editor's Catalog.
 
 ## 4. Structure first, then sections
 

@@ -938,6 +938,39 @@ model CustomCodeBlob {
   @@schema("public")
 }
 
+/// One row per catalogue write by an agent's company key (docs/plans/2026-11-27-agent-catalogue-tools.md, decision 9):
+/// who changed which product of which site's shop catalogue, through which tool. Ids only, never a title, a text or a
+/// price. Written after the write committed (a failure to write it is logged and never undoes the write); none for a
+/// refusal or for a repeated create that writes nothing; an update that sets the values already stored still counts as a write. Erased by the company, its sites and its workspaces (erasure/public.ts).
+model CatalogOperationAudit {
+  id String @id @default(uuid())
+
+  companyId     String @map("company_id")
+  workspaceId   String @map("workspace_id")
+  tenantGroupId String @map("tenant_group_id")
+  // The main site whose catalogue was changed (a branch id is resolved to it first).
+  siteId        String @map("site_id")
+
+  // `key` (an auth-brain API key id) or `user`.
+  actorKind   String @map("actor_kind")
+  actorId     String @map("actor_id")
+  // Extra ids about the actor (a key's service account) and its display label, never a secret.
+  actorDetail Json?  @map("actor_detail")
+
+  // The tool: create_product, update_product, set_product_options, update_variant.
+  tool      String
+  productId String  @map("product_id")
+  variantId String? @map("variant_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([siteId, createdAt])
+  @@index([companyId, createdAt])
+  @@index([workspaceId])
+  @@map("catalog_operation_audits")
+  @@schema("public")
+}
+
 /// What happened to a site's custom code (D3): who, when and which hash, NEVER the code. Append-only (a trigger
 /// refuses an update) and without a foreign key to the site, so it outlives the site, as `SiteErasure` does.
 /// Actions: enable, disable, blob-write, blob-erase, blob-block, blob-unblock, proposal-accept (a CHECK holds the list).

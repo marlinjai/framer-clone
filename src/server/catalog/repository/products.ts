@@ -135,9 +135,44 @@ const updateInput = z
   });
 export type UpdateProductInput = z.input<typeof updateInput>;
 
+/** Refuses (INVALID_INPUT) what updateProduct would refuse for its input alone, before anything is written. */
+export function checkProductUpdate(input: UpdateProductInput): void {
+  const parsed = updateInput.safeParse(input);
+  if (!parsed.success) throw invalid(parsed.error.issues);
+}
+
+/**
+ * Where a product id stands in the company's catalogue, deleted rows included: its main site (null for a row without
+ * one), its title and kind, whether it is deleted, and whether it is untouched since its create. Null when the company has no product with this id. For the
+ * agent tools' site gate and idempotency check (src/server/catalogOps), which must see a row getProduct hides.
+ */
+export async function productPlacement(
+  scope: CatalogScope,
+  productId: string,
+): Promise<{ siteId: string | null; title: string; kind: 'physical' | 'service'; deleted: boolean; untouched: boolean } | null> {
+  const row = await scope.db
+    .selectFrom('product')
+    .select(['site_id', 'title', 'kind', 'deleted_at', 'created_at', 'updated_at'])
+    .where('tenant_id', '=', scope.tenantId)
+    .where('id', '=', productId)
+    .executeTakeFirst();
+  if (!row) return null;
+  return {
+    siteId: row.site_id,
+    title: row.title,
+    kind: row.kind === 'service' ? 'service' : 'physical',
+    deleted: row.deleted_at !== null,
+    untouched: isUntouched(row),
+  };
+}
+
+/** Nothing changed the product since its create stamped both times alike (every write of the catalogue moves updated_at). */
+function isUntouched(row: { created_at: Date | string; updated_at: Date | string }): boolean {
+  return new Date(row.updated_at).getTime() === new Date(row.created_at).getTime();
+}
+
 // --- one product ------------------------------------------------------------
 
-/** The product with its options, variants, images, collections and hidden sites, or NOT_FOUND. */
 /** Whether the company's product is in `siteId`'s catalogue (src/server/commerce/repository/siteCatalogue.ts), any status. */
 export async function isProductOnSite(scope: CatalogScope, productId: string, siteId: string): Promise<boolean> {
   const row = await scope.db
@@ -151,6 +186,7 @@ export async function isProductOnSite(scope: CatalogScope, productId: string, si
   return row !== undefined;
 }
 
+/** The product with its options, variants, images, collections and hidden sites, or NOT_FOUND. */
 export async function getProduct(scope: CatalogScope, productId: string): Promise<ProductDetail> {
   const db = scope.db;
   const p = await db
@@ -347,13 +383,32 @@ export async function createProduct(
    * The main site the product belongs to (migration 033), already verified by the caller as a site of the company (the editor's
    * routes: src/server/catalog/http/site.ts); null or absent makes a company item, offered only to the Books once the company is assigned.
    */
-  placement: { siteId?: string | null } = {},
+  placement: {
+    siteId?: string | null;
+    /**
+     * The new product's id, for a caller that derives it from an idempotency key (the agent tools, src/server/catalogOps):
+     * a repeat then meets the primary key instead of making a second product. A random one otherwise.
+     */
+    id?: string;
+  } = {},
 ): Promise<ProductDetail> {
+  return getProduct(scope, await insertProduct(scope, input, placement));
+}
+
+/**
+ * createProduct without the read of the new product: answers its id once the insert committed. For a caller that
+ * has to know whether THIS call made the row, apart from whether the read after it worked (src/server/catalogOps).
+ */
+export async function insertProduct(
+  scope: CatalogScope,
+  input: CreateProductInput,
+  placement: { siteId?: string | null; id?: string } = {},
+): Promise<string> {
   const parsed = createInput.safeParse(input);
   if (!parsed.success) throw invalid(parsed.error.issues);
   const args = parsed.data;
   const productType = args.productType ?? null;
-  const id = randomUUID();
+  const id = placement.id ?? randomUUID();
   await withDbErrors(() =>
     scope.db.transaction().execute(async (trx) => {
       const handleValue = args.handle ?? (await freeHandle(trx, scope, 'product', handleFrom(args.title)));
@@ -387,7 +442,7 @@ export async function createProduct(
       });
     }),
   );
-  return getProduct(scope, id);
+  return id;
 }
 
 // --- update -------------------------------------------------------------------
@@ -400,18 +455,32 @@ export async function createProduct(
  * variant then stops tracking stock.
  */
 export async function updateProduct(scope: CatalogScope, productId: string, input: UpdateProductInput): Promise<ProductDetail> {
+  await writeProductFields(scope, productId, input, false);
+  return getProduct(scope, productId);
+}
+
+/**
+ * updateProduct only while nothing changed the product since its create, checked under the product's row lock, so a
+ * change that commits first is never overwritten. Answers whether the fields were written.
+ */
+export async function updateProductIfUntouched(scope: CatalogScope, productId: string, input: UpdateProductInput): Promise<boolean> {
+  return writeProductFields(scope, productId, input, true);
+}
+
+async function writeProductFields(scope: CatalogScope, productId: string, input: UpdateProductInput, onlyUntouched: boolean): Promise<boolean> {
   const parsed = updateInput.safeParse(input);
   if (!parsed.success) throw invalid(parsed.error.issues);
   const args = parsed.data;
-  await withDbErrors(() =>
+  return withDbErrors(() =>
     scope.db.transaction().execute(async (trx) => {
       await lockProduct(trx, scope, productId);
       const current = await trx
         .selectFrom('product')
-        .select(['title', 'product_type', 'tags', 'description', 'kind'])
+        .select(['title', 'product_type', 'tags', 'description', 'kind', 'created_at', 'updated_at'])
         .where('tenant_id', '=', scope.tenantId)
         .where('id', '=', productId)
         .executeTakeFirstOrThrow();
+      if (onlyUntouched && !isUntouched(current)) return false;
 
       let description: { text: string | null; format: RichText | null } | undefined;
       if (args.descriptionFormat !== undefined) {
@@ -485,9 +554,9 @@ export async function updateProduct(scope: CatalogScope, productId: string, inpu
         .where('tenant_id', '=', scope.tenantId)
         .where('id', '=', productId)
         .execute();
+      return true;
     }),
   );
-  return getProduct(scope, productId);
 }
 
 /** Archive or unarchive one product (idempotent). */

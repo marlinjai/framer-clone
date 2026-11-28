@@ -117,7 +117,7 @@ async function countsOf(company: string, workspaces: string[]): Promise<Record<s
   await one('inventory_level', o`SELECT count(*) AS n FROM ${o(s)}."inventory_level" WHERE "inventory_item_id" IN (${items()})`);
   await one('stock_movement', o`SELECT count(*) AS n FROM ${o(s)}."stock_movement" WHERE "inventory_item_id" IN (${items()})`);
   await one('sites', o`SELECT count(*) AS n FROM public.sites WHERE "company_id" = ${company} OR "workspace_id" = ANY(${ws}::text[])`);
-  for (const table of ['site_domains', 'site_pages', 'site_revisions', 'site_images', 'site_erasures', 'site_operation_audits', 'custom_code_audit', 'custom_code_proposals', 'agent_runs', 'dt_tables']) {
+  for (const table of ['site_domains', 'site_pages', 'site_revisions', 'site_images', 'site_erasures', 'site_operation_audits', 'catalog_operation_audits', 'custom_code_audit', 'custom_code_proposals', 'agent_runs', 'dt_tables']) {
     await one(table, o`SELECT count(*) AS n FROM public.${o(table)} WHERE "workspace_id" = ANY(${ws}::text[])`);
   }
   // Blobs carry no workspace column: they are the company's through its site (and go with it by cascade).
@@ -178,6 +178,9 @@ async function seedCompany(label: string): Promise<Company> {
   });
   await prisma.siteOperationAudit.create({
     data: { siteId, workspaceId, tenantGroupId: env.tgId, actorKind: 'user', actorId: ACTOR, operation: 'publish' },
+  });
+  await prisma.catalogOperationAudit.create({
+    data: { companyId: company, siteId, workspaceId, tenantGroupId: env.tgId, actorKind: 'key', actorId: ACTOR, tool: 'create_product', productId: randomUUID() },
   });
   // Sandboxed custom code: a blob, a proposal and an audit row naming the actor.
   const codeHash = createHash('sha256').update(`code-${company}`).digest('hex');
@@ -439,6 +442,13 @@ describe('erasing one company of a shared tenant group', () => {
     const workspacesA = [a.workspaceId, a.legacyWorkspaceId];
     const before = await countsOf(a.id, workspacesA);
     const beforeB = await countsOf(b.id, [b.workspaceId, b.legacyWorkspaceId]);
+    // A catalogue audit row of each company for a site deleted long ago, in a workspace the delivery does not name.
+    const strayAudit = (companyId: string) =>
+      env.fx.prisma.catalogOperationAudit.create({
+        data: { companyId, siteId: randomUUID(), workspaceId: `gone-${randomUUID()}`, tenantGroupId: env.tgId, actorKind: 'key', actorId: ACTOR, tool: 'update_product', productId: randomUUID() },
+      });
+    await strayAudit(a.id);
+    const strayOfB = await strayAudit(b.id);
     // The fixture really reaches every kind of row (else the test proves less than it claims).
     const empty = Object.entries(before).filter(([, n]) => n === 0).map(([t]) => t);
     expect(empty).toEqual([]);
@@ -463,7 +473,9 @@ describe('erasing one company of a shared tenant group', () => {
     const after = await countsOf(a.id, workspacesA);
     expect(Object.entries(after).filter(([, n]) => n !== 0)).toEqual([]);
     expect(await countsOf(b.id, [b.workspaceId, b.legacyWorkspaceId])).toEqual(beforeB);
-    expect(outcome).toMatchObject({ publicRows: { customCodeAudits: 1 } });
+    expect(outcome).toMatchObject({ publicRows: { customCodeAudits: 1, catalogOperationAudits: 2 } });
+    expect(await env.fx.prisma.catalogOperationAudit.count({ where: { companyId: a.id } })).toBe(0);
+    expect(await env.fx.prisma.catalogOperationAudit.count({ where: { id: strayOfB.id } })).toBe(1);
     // The takedown list is not erased.
     expect(await env.fx.prisma.customCodeBlockedHash.count({ where: { sha256: takenDown } })).toBe(1);
     // The erased company's kept copy is gone from memory too; the other company's stays.
