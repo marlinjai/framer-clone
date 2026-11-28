@@ -16,22 +16,23 @@ import 'server-only';
 // Idempotent create without a new table (decision 4): the product id is derived from the company, the actor and
 // the caller's idempotency key (SHA-256 shaped as a UUID). A repeat finds that row and answers it with
 // `replayed: true`, completing the fields only while nothing changed the product since its create (a first call that
-// failed between the create and its fields); a repeat with another title or kind, on
-// another site, or after the product was deleted is refused as `idempotency_key_reused`. Two calls at once meet the
-// primary key: the loser reads the winner's row and answers it as a replay.
+// failed between the create and its fields; checked under the product's row lock); a repeat with another title or
+// kind, on another site, or after the product was deleted is refused as `idempotency_key_reused`. Two calls at once
+// meet a unique index: the loser reads the winner's row and answers it as a replay.
 
 import { createHash } from 'node:crypto';
 
 import type { OptionInput, ProductDetail } from '@/lib/catalog/types';
 import type { SiteOpsCaller } from '@/lib/siteOps/types';
-import { notFound } from '@/server/catalog/errors';
+import { isCatalogError, notFound, sqlState } from '@/server/catalog/errors';
 import {
   checkProductUpdate,
-  createProduct,
   getProduct,
+  insertProduct,
   isProductOnSite,
   productPlacement,
   updateProduct,
+  updateProductIfUntouched,
   type CreateProductInput,
   type UpdateProductInput,
 } from '@/server/catalog/repository/products';
@@ -116,19 +117,23 @@ async function productOfSite(scope: CatalogScope, productId: string, siteId: str
   throw notFound('product', productId);
 }
 
+/** The audit row of a write that went through; a refusal writes none. */
 async function audited(
   caller: SiteOpsCaller,
-  result: CatalogOpsResult<CatalogWriteValue & { wrote: boolean }>,
+  result: CatalogOpsResult<CatalogWriteValue>,
   entry: Omit<CatalogAuditEntry, 'siteId' | 'productId'>,
-): Promise<CatalogOpsResult<CatalogWriteValue & { replayed?: boolean }>> {
-  if (!result.ok) return result;
-  const { wrote, ...value } = result.value;
-  if (wrote) await recordCatalogWrite(caller, { ...entry, siteId: value.siteId, productId: value.product.id });
-  return { ok: true, value };
+): Promise<CatalogOpsResult<CatalogWriteValue>> {
+  if (result.ok) await recordCatalogWrite(caller, { ...entry, siteId: result.value.siteId, productId: result.value.product.id });
+  return result;
 }
 
-function written(siteId: string, product: ProductDetail): CatalogWriteValue & { wrote: boolean } {
-  return { siteId, product: productView(product), wrote: true };
+/** An insert refused by a unique index: the primary key, or a handle or SKU another call took, as mapped or as the database sent it. */
+function isUniqueViolation(err: unknown): boolean {
+  return sqlState(err) === '23505' || isCatalogError(err, 'DUPLICATE_HANDLE') || isCatalogError(err, 'DUPLICATE_SKU');
+}
+
+function written(siteId: string, product: ProductDetail): CatalogWriteValue {
+  return { siteId, product: productView(product) };
 }
 
 // ---------- create ----------
@@ -142,7 +147,8 @@ export async function createSiteProduct(
   const { siteId, idempotencyKey, title, kind, status, price, handle, ...rest } = input;
   const fields = fieldsOf(rest);
   const base: CreateProductInput = { title, ...(kind ? { kind } : {}), ...(status ? { status } : {}), ...(price !== undefined ? { price } : {}), ...(handle ? { handle } : {}) };
-  const result = await runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
+  // create_product writes its audit rows itself, each as soon as its write committed.
+  return runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     // Everything the update would refuse is refused before the product exists (decision 6).
     const hasFields = Object.keys(fields).length > 0;
     if (hasFields) checkProductUpdate(fields);
@@ -157,35 +163,36 @@ export async function createSiteProduct(
         { field: 'idempotencyKey', productId: id },
       );
 
-    let replayed = false;
-    // A replay applies the fields again only to a product nothing changed since its create (the first call failed
-    // between the create and its fields); a product a person or an agent changed since keeps those changes.
-    let applyFields = hasFields;
+    // Whether THIS call's insert made the row. Only the insert sits in the try: a read that fails after it is an
+    // error of this call, never a replay.
+    let madeHere = false;
     const existing = await productPlacement(scope, id);
     if (existing) {
       if (!sameRequest(existing)) throw reused();
-      replayed = true;
-      applyFields = hasFields && existing.untouched;
     } else {
       try {
-        await createProduct(scope, base, { siteId: site, id });
-        // Recorded as soon as the product exists, so a failure of the field step below cannot leave it unaudited.
-        await recordCatalogWrite(caller, { siteId: site, tool: 'create_product', productId: id });
+        await insertProduct(scope, base, { siteId: site, id });
+        madeHere = true;
       } catch (err) {
-        // A concurrent call with the same key won the primary key: answer its product as a replay.
+        // A concurrent call with the same key won a unique index: answer its product as a replay.
+        if (!isUniqueViolation(err)) throw err;
         const raced = await productPlacement(scope, id);
         if (!raced) throw err;
         if (!sameRequest(raced)) throw reused();
-        replayed = true;
-        // The winning call applies the fields; this one answers its product as it stands.
-        applyFields = false;
       }
     }
-    const product = applyFields ? await updateProduct(scope, id, fields) : await getProduct(scope, id);
-    // The create's own row is written above; a replay that applied fields again gets one of its own.
-    return { siteId: site, product: productView(product), replayed, wrote: replayed && applyFields };
+    const record = () => recordCatalogWrite(caller, { siteId: site, tool: 'create_product', productId: id });
+    if (madeHere) {
+      // Recorded as soon as the product exists, so a failure of the field step cannot leave it unaudited.
+      await record();
+      if (hasFields) await updateProduct(scope, id, fields);
+    } else if (existing && hasFields) {
+      // A repeat completes a create that failed between the product and its fields, and gets a row of its own when it
+      // writes. (The call that lost a race above leaves the fields to the winner.)
+      if (await updateProductIfUntouched(scope, id, fields)) await record();
+    }
+    return { siteId: site, product: productView(await getProduct(scope, id)), replayed: !madeHere };
   });
-  return (await audited(caller, result, { tool: 'create_product' })) as CatalogOpsResult<CatalogWriteValue & { replayed: boolean }>;
 }
 
 // ---------- update ----------

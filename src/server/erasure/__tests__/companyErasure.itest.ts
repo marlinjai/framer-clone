@@ -442,6 +442,13 @@ describe('erasing one company of a shared tenant group', () => {
     const workspacesA = [a.workspaceId, a.legacyWorkspaceId];
     const before = await countsOf(a.id, workspacesA);
     const beforeB = await countsOf(b.id, [b.workspaceId, b.legacyWorkspaceId]);
+    // A catalogue audit row of each company for a site deleted long ago, in a workspace the delivery does not name.
+    const strayAudit = (companyId: string) =>
+      env.fx.prisma.catalogOperationAudit.create({
+        data: { companyId, siteId: randomUUID(), workspaceId: `gone-${randomUUID()}`, tenantGroupId: env.tgId, actorKind: 'key', actorId: ACTOR, tool: 'update_product', productId: randomUUID() },
+      });
+    await strayAudit(a.id);
+    const strayOfB = await strayAudit(b.id);
     // The fixture really reaches every kind of row (else the test proves less than it claims).
     const empty = Object.entries(before).filter(([, n]) => n === 0).map(([t]) => t);
     expect(empty).toEqual([]);
@@ -466,7 +473,9 @@ describe('erasing one company of a shared tenant group', () => {
     const after = await countsOf(a.id, workspacesA);
     expect(Object.entries(after).filter(([, n]) => n !== 0)).toEqual([]);
     expect(await countsOf(b.id, [b.workspaceId, b.legacyWorkspaceId])).toEqual(beforeB);
-    expect(outcome).toMatchObject({ publicRows: { customCodeAudits: 1, catalogOperationAudits: 1 } });
+    expect(outcome).toMatchObject({ publicRows: { customCodeAudits: 1, catalogOperationAudits: 2 } });
+    expect(await env.fx.prisma.catalogOperationAudit.count({ where: { companyId: a.id } })).toBe(0);
+    expect(await env.fx.prisma.catalogOperationAudit.count({ where: { id: strayOfB.id } })).toBe(1);
     // The takedown list is not erased.
     expect(await env.fx.prisma.customCodeBlockedHash.count({ where: { sha256: takenDown } })).toBe(1);
     // The erased company's kept copy is gone from memory too; the other company's stays.

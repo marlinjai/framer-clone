@@ -24,7 +24,9 @@ person approves.
   your client's confirmation dialog or on the approval page with their own editor sign-in. Never
   open an approval link yourself, never click its button in a browser you drive, never ask the
   person for their password or a sign-in code.
-- **Small batches, always on the version you last saw.** Every write names `expectedVersion`.
+- **Small batches, always on the version you last saw.** Every write to the site's content names
+  `expectedVersion` (the shop catalogue writes `create_product`, `update_product`,
+  `set_product_options` and `update_variant` take none).
 
 ## 1. Brief
 

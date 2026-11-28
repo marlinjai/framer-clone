@@ -941,7 +941,7 @@ model CustomCodeBlob {
 /// One row per catalogue write by an agent's company key (docs/plans/2026-11-27-agent-catalogue-tools.md, decision 9):
 /// who changed which product of which site's shop catalogue, through which tool. Ids only, never a title, a text or a
 /// price. Written after the write committed (a failure to write it is logged and never undoes the write); none for a
-/// refusal or for a create repeated without fields (it writes nothing); an update that sets the values already stored still counts as a write. Erased with the company's sites and workspaces (erasure/public.ts).
+/// refusal or for a repeated create that writes nothing; an update that sets the values already stored still counts as a write. Erased by the company, its sites and its workspaces (erasure/public.ts).
 model CatalogOperationAudit {
   id String @id @default(uuid())
 

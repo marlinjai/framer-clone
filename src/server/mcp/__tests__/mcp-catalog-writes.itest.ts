@@ -61,7 +61,8 @@ import { getPrismaClient } from '@/server/db';
 import { clearKeyCache } from '@/lib/auth-machine';
 import { POST } from '@/app/api/mcp/route';
 import { newTenantId, openBooksEnv, provisionAnotherGroup, type BooksEnv } from '@/server/books/__tests__/booksFixtures';
-import { createProduct } from '@/server/catalog/repository/products';
+import { createProduct, updateProduct, updateProductIfUntouched } from '@/server/catalog/repository/products';
+import { idempotentProductId } from '@/server/catalogOps/writes';
 import { catalogScope } from '@/server/catalog/scope';
 import { toJsonb } from '@/server/books/snapshots';
 import { getSiteBranchRepository } from '@/server/sites/branches/repository';
@@ -190,9 +191,12 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe('catalogue write tools through the MCP endpoint', () => {
-  let ring: string;
+/** A product of the shop site made through the tool, for one test alone (its own idempotency key). */
+async function shopRing(idempotencyKey: string, extra: Record<string, unknown> = {}) {
+  return (await ok(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey, title: 'Silver Ring', price: 4900, ...extra })).product.id as string;
+}
 
+describe('catalogue write tools through the MCP endpoint', () => {
   it('creates a product in the named site only, as a draft with its fields, audited', async () => {
     const before = await auditCount(COMPANY_A);
     const made = await ok(KEY_A, 'create_product', {
@@ -206,7 +210,7 @@ describe('catalogue write tools through the MCP endpoint', () => {
       taxClass: 'standard',
       seoTitle: 'Silver Ring',
     });
-    ring = made.product.id;
+    const ring = made.product.id as string;
     expect(made).toMatchObject({ siteId: shopSite, replayed: false });
     expect(made.product).toMatchObject({ title: 'Silver Ring', status: 'draft', kind: 'physical', siteId: shopSite, productType: 'Rings', description: 'Sterling silver.', tags: ['silver', 'ring'], seoTitle: 'Silver Ring' });
     expect(made.product.variants).toHaveLength(1);
@@ -223,28 +227,52 @@ describe('catalogue write tools through the MCP endpoint', () => {
   });
 
   it('the same create again answers the same product and doubles nothing; the same key with another title is refused', async () => {
+    const ring = await shopRing('retry-0001', { description: 'Sterling silver.', tags: ['silver', 'ring'] });
     const rows = await productRows(env.appDb, COMPANY_A);
     const audits = await auditCount(COMPANY_A);
-    const again = await ok(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey: 'ring-0001', title: 'Silver Ring', price: 4900 });
+    const again = await ok(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey: 'retry-0001', title: 'Silver Ring', price: 4900 });
     expect(again).toMatchObject({ replayed: true, product: { id: ring } });
     expect(await productRows(env.appDb, COMPANY_A)).toEqual(rows);
     expect(await auditCount(COMPANY_A)).toBe(audits);
 
-    const reused = await refusal(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey: 'ring-0001', title: 'Gold Ring' });
+    const reused = await refusal(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey: 'retry-0001', title: 'Gold Ring' });
     expect(reused).toMatchObject({ code: 'idempotency_key_reused', field: 'idempotencyKey' });
     // On another site, the same key is a different request too.
-    expect(await refusal(KEY_A, 'create_product', { siteId: popupSite, idempotencyKey: 'ring-0001', title: 'Silver Ring' })).toMatchObject({ code: 'idempotency_key_reused' });
+    expect(await refusal(KEY_A, 'create_product', { siteId: popupSite, idempotencyKey: 'retry-0001', title: 'Silver Ring' })).toMatchObject({ code: 'idempotency_key_reused' });
     expect(await productRows(env.appDb, COMPANY_A)).toEqual(rows);
     expect(await auditCount(COMPANY_A)).toBe(audits);
 
     // The owner edits the product; a late retry of the create (its fields included) answers it and undoes nothing.
     await ok(KEY_A, 'update_product', { siteId: shopSite, productId: ring, description: 'Owner text.' });
-    const late = await ok(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey: 'ring-0001', title: 'Silver Ring', description: 'Sterling silver.', tags: ['silver'] });
+    const late = await ok(KEY_A, 'create_product', { siteId: shopSite, idempotencyKey: 'retry-0001', title: 'Silver Ring', description: 'Sterling silver.', tags: ['silver'] });
     expect(late).toMatchObject({ replayed: true, product: { id: ring, description: 'Owner text.', tags: ['silver', 'ring'] } });
     expect(await auditCount(COMPANY_A)).toBe(audits + 1); // the owner's update only
   });
 
+  it('a repeat completes a create that stopped before its fields, once, and never writes over a later change', async () => {
+    const scope = catalogScope(env.appDb, groupOne, COMPANY_A);
+    const key = 'stopped-0001';
+    const id = idempotentProductId({ companyId: COMPANY_A, actor: { kind: 'key', id: 'catw-key-a' } } as Parameters<typeof idempotentProductId>[0], key);
+    // The product exists, its fields were never written and no audit row either.
+    await createProduct(scope, { title: 'Stopped ring' }, { siteId: shopSite, id });
+    const audits = await auditCount(COMPANY_A);
+    const call = { siteId: shopSite, idempotencyKey: key, title: 'Stopped ring', description: 'Completed.' };
+    expect(await ok(KEY_A, 'create_product', call)).toMatchObject({ replayed: true, product: { id, description: 'Completed.' } });
+    expect(await auditCount(COMPANY_A)).toBe(audits + 1);
+
+    // The locked check itself: it writes an untouched product and leaves a changed one as it is.
+    const other = (await createProduct(scope, { title: 'Edited ring' }, { siteId: shopSite })).id;
+    await new Promise((done) => setTimeout(done, 5)); // updated_at has to move past created_at
+    await updateProduct(scope, other, { description: 'Owner text.' });
+    const rows = await productRows(env.appDb, COMPANY_A);
+    expect(await updateProductIfUntouched(scope, other, { description: 'Late retry.' })).toBe(false);
+    expect(await productRows(env.appDb, COMPANY_A)).toEqual(rows);
+    const fresh = (await createProduct(scope, { title: 'Fresh ring' }, { siteId: shopSite })).id;
+    expect(await updateProductIfUntouched(scope, fresh, { description: 'First text.' })).toBe(true);
+  });
+
   it('options make the variants, update_variant prices them, and a re-sent list by name keeps a kept value\'s variant', async () => {
+    const ring = await shopRing('options-0001');
     const sized = await ok(KEY_A, 'set_product_options', { siteId: shopSite, productId: ring, options: [{ title: 'Size', values: ['52', '54'] }] });
     expect(sized.product.variants).toHaveLength(2);
     const sizeOption = sized.product.options[0];
@@ -254,7 +282,7 @@ describe('catalogue write tools through the MCP endpoint', () => {
     const v54 = variantOf(sized.product, valueId('54'))!;
     const priced = await ok(KEY_A, 'update_variant', { siteId: shopSite, productId: ring, variantId: v54.id, price: 5400, compareAt: 5900, sku: `RING-54-${tag}` });
     expect(variantOf(priced.product, valueId('54'))).toMatchObject({ price: 5400, compareAt: 5900, sku: `RING-54-${tag}` });
-    const audit = await prisma.catalogOperationAudit.findFirstOrThrow({ where: { companyId: COMPANY_A, tool: 'update_variant' } });
+    const audit = await prisma.catalogOperationAudit.findFirstOrThrow({ where: { companyId: COMPANY_A, productId: ring, tool: 'update_variant' } });
     expect(audit.variantId).toBe(v54.id);
 
     // The agent sends names only, in another letter case: 54 keeps its variant, 52 goes, 56 is new.
@@ -265,6 +293,7 @@ describe('catalogue write tools through the MCP endpoint', () => {
   });
 
   it('update_product publishes and archives; a refused field (invalid_input) or no field (invalid_request) changes nothing', async () => {
+    const ring = await shopRing('status-0001');
     expect((await ok(KEY_A, 'update_product', { siteId: shopSite, productId: ring, status: 'published' })).product.status).toBe('published');
     expect((await ok(KEY_A, 'update_product', { siteId: shopSite, productId: ring, status: 'archived' })).product.status).toBe('archived');
     expect((await ok(KEY_A, 'update_product', { siteId: shopSite, productId: ring, status: 'published' })).product.status).toBe('published');
@@ -305,6 +334,7 @@ describe('catalogue write tools through the MCP endpoint', () => {
   });
 
   it('another company, another tenant group and a member key change nothing and leave no audit row', async () => {
+    const ring = await shopRing('authz-0001');
     const rowsA = await productRows(env.appDb, COMPANY_A);
     const auditsA = await auditCount(COMPANY_A);
     // Company B, same schema: A's site is not B's; A's product through B's own site is not found.

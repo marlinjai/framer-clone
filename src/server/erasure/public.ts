@@ -138,7 +138,10 @@ export async function eraseCompanyPublic(
       const siteErasures = await tx.siteErasure.deleteMany({ where: { id: { in: eraseIds } } });
       const auditIds = (await tx.siteOperationAudit.findMany({ where: auditWhere, select: { id: true }, take: PUBLIC_BATCH_SIZE })).map((r) => r.id);
       const siteOperationAudits = await tx.siteOperationAudit.deleteMany({ where: { id: { in: auditIds } } });
-      const catalogAuditIds = (await tx.catalogOperationAudit.findMany({ where: auditWhere, select: { id: true }, take: PUBLIC_BATCH_SIZE })).map((r) => r.id);
+      // By company too (the event's tenant id is the company, checked on receipt): its rows name it, so those of a
+      // site deleted earlier whose workspace auth-brain no longer lists go as well.
+      const catalogAuditWhere = { OR: [...auditWhere.OR, { companyId: event.tenantId }] };
+      const catalogAuditIds = (await tx.catalogOperationAudit.findMany({ where: catalogAuditWhere, select: { id: true }, take: PUBLIC_BATCH_SIZE })).map((r) => r.id);
       const catalogOperationAudits = await tx.catalogOperationAudit.deleteMany({ where: { id: { in: catalogAuditIds } } });
       // The custom code audit records who did what to a site's code (actor ids, never code). Its blobs and proposals
       // go with the site by cascade; its takedown list (custom_code_blocked_hashes) is deliberately NOT erased: it
