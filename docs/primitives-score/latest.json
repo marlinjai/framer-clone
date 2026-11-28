@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-11-28T23:04:53.907Z",
+  "generatedAt": "2026-11-28T23:45:09.416Z",
   "versions": {
     "mdn-data": "2.27.1",
     "@mdn/browser-compat-data": "8.1.7",
     "playwright": "1.64.1"
   },
-  "durationSeconds": 561,
+  "durationSeconds": 554,
   "matrix": {
     "surfaces": {
       "format": {
