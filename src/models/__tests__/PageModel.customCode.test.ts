@@ -76,3 +76,43 @@ describe('ComponentModel.setCustomCode', () => {
     expect((block.props as Record<string, unknown>).customCode).toBeNull();
   });
 });
+
+describe('proposal blocks (D122, D124)', () => {
+  const PROPOSAL = { proposal: '018f9c10-0000-7000-8000-000000000001', title: 'Proposed widget' };
+
+  it('inserts a block naming a proposal, with its fallback, and refuses a value of the wrong shape', () => {
+    const block = page.insertCustomCodeBlock({ kind: 'parent', parentId: main.id }, PROPOSAL);
+    expect((block!.props as Record<string, unknown>).customCode).toEqual(PROPOSAL);
+    expect(block!.children).toHaveLength(1);
+    const before = getSnapshot(page.appComponentTree);
+    expect(page.insertCustomCodeBlock({ kind: 'parent', parentId: main.id }, { proposal: '../x', title: 'T' })).toBeUndefined();
+    expect(page.insertCustomCodeBlock({ kind: 'parent', parentId: main.id }, { proposal: 'p1', title: '   ' })).toBeUndefined();
+    expect(getSnapshot(page.appComponentTree)).toEqual(before);
+  });
+
+  it('refuses a block under a link or inside another block, as an insert and as a move (review 2, R2-L2)', () => {
+    const link = createIntrinsicComponent('link-1', 'a', { href: '/menu' });
+    main.addChild(link);
+    expect(page.insertCustomCodeBlock({ kind: 'parent', parentId: link.id }, PROPOSAL)).toBeUndefined();
+    const block = page.insertCustomCodeBlock({ kind: 'parent', parentId: main.id }, PROPOSAL)!;
+    expect(page.insertCustomCodeBlock({ kind: 'parent', parentId: block.id })).toBeUndefined();
+    expect(page.dropRefusal(block.id, { kind: 'parent', parentId: link.id })).toMatch(/cannot go inside <a>/);
+    const before = getSnapshot(page.appComponentTree);
+    page.moveTreeComponent(block.id, { kind: 'parent', parentId: link.id });
+    expect(getSnapshot(page.appComponentTree)).toEqual(before);
+  });
+
+  it('clears a proposal to an empty block as one undo step, and refuses a block naming a hash', () => {
+    const block = page.insertCustomCodeBlock({ kind: 'parent', parentId: main.id }, PROPOSAL)!;
+    expect(block.clearCustomCodeProposal()).toEqual({ ok: true });
+    expect((block.props as Record<string, unknown>).customCode).toBeNull();
+    getHistoryStore()!.undo();
+    expect((block.props as Record<string, unknown>).customCode).toEqual(PROPOSAL);
+
+    expect(block.setCustomCode({ sha256: HASH, title: 'Accepted' })).toEqual({ ok: true });
+    expect(block.clearCustomCodeProposal()).toMatchObject({ ok: false });
+    expect((block.props as Record<string, unknown>).customCode).toEqual({ sha256: HASH, title: 'Accepted' });
+    const plain = createIntrinsicComponent('plain-1', 'div', {});
+    expect(plain.clearCustomCodeProposal()).toMatchObject({ ok: false });
+  });
+});

@@ -31,6 +31,7 @@ import { statesInReach } from '@/lib/behaviour/authoring';
 import { customCodeHash, type CustomCodeDeclaration } from '@/lib/customCode/contract';
 import { CUSTOM_CODE_PROP, parseCustomCode } from '@/lib/customCode/customCode';
 import {
+  DEFAULT_CUSTOM_CODE_DECLARATION,
   FRAME_STATE_TYPES,
   checkCustomCodeInput,
   declarationStateRefusal,
@@ -41,14 +42,15 @@ import {
 import { existingAutosave } from '@/lib/projects/autosave';
 import { useCustomCodeAuthoring } from '@/components/customCode/CustomCodeAuthoring';
 import { CustomCodeEditor } from '@/components/customCode/CustomCodeEditor';
-import { CUSTOM_CODE_SAVE_TIMEOUT_MS, fetchCustomCodeBlob, postCustomCode } from '@/components/customCode/customCodeClient';
+import { CUSTOM_CODE_SAVE_TIMEOUT_MS, fetchCustomCodeBlob, postCustomCode, withinTime } from '@/components/customCode/customCodeClient';
+import { ProposalReview } from '@/components/customCode/ProposalReview';
 
 interface CustomCodeSectionProps {
   component: ComponentInstance;
   breakpointId?: string;
 }
 
-const DEFAULT_DECLARATION: CustomCodeDeclaration = { reads: [], writes: [], emits: [], sizing: 'fixed', interactive: true };
+const DEFAULT_DECLARATION: CustomCodeDeclaration = DEFAULT_CUSTOM_CODE_DECLARATION;
 const SIZING_LABEL: Record<CustomCodeDeclaration['sizing'], string> = { fixed: 'The box\'s own size', content: 'Follows its content' };
 const EVENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const TYPE_WORD: Record<StateInReach['type'], string> = { boolean: 'on or off', number: 'number', choice: 'choice', text: 'text' };
@@ -91,16 +93,6 @@ function readEmits(text: string): { emits: string[] } | { reason: string } {
   return { emits: [...new Set(names)].map((name) => `custom:${name}`) };
 }
 
-/** True when the promise settles within the time, false when the time runs out first. */
-async function withinTime(work: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); });
-  try {
-    return await Promise.race([work.then(() => true as const), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /**
  * A Retry that stays mounted while it retries, so keyboard focus is not dropped to the page
@@ -425,6 +417,9 @@ const CustomCodeSectionBody = observer(({ component }: { component: ComponentIns
             onCheckedChange={(on) => authoring.setFallbackShown(component.id, on)}
           />
         )}
+        {authoring.available && proposal && projectId && page && (
+          <ProposalReview component={component} projectId={projectId} pageId={page.id} proposal={proposal.proposal} mayWrite={mayWrite} nameOf={nameOf} />
+        )}
         {authoring.available && !proposal && (
           <>
             {current.phase === 'loading' && <p className={HINT} role="status">Loading the stored code…</p>}
@@ -599,7 +594,7 @@ function Notices({ authoring, projectId, proposal, invalid, retry }: {
     else if (!status.canManage) lines.push({ text: 'Only a workspace admin can change custom code. You can read it here.' });
     if (!status.serving) lines.push({ text: 'This server does not run custom code right now, so published blocks show their fallback.' });
   }
-  if (proposal) lines.push({ text: 'Proposed by an import or an agent, not active: it shows its fallback until a person accepts it, which comes with a later release.' });
+  if (proposal) lines.push({ text: 'A proposal, not active: the block shows its fallback until a person who may manage custom code accepts it below.' });
   if (invalid) lines.push({ text: 'The stored value of this block is not valid, so it shows its fallback. Saving code repairs it.', alert: true });
   const offersRetry = authoring.available && (authoring.state.phase === 'failed' || retry.retrying);
   if (lines.length === 0 && !offersRetry) return null;

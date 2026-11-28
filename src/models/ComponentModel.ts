@@ -850,6 +850,17 @@ const ComponentModel: any = ComponentBase
       return { ok: true };
     },
 
+    // A proposal block whose proposal no longer exists (pruned, or a rollback to a revision that
+    // named one, plan D124) becomes an empty block a person can write code into: `customCode`
+    // back to null, one undo step. Only a node that names a proposal; anything else is refused.
+    clearCustomCodeProposal(): RuleWrite {
+      if (!hasCustomCode(self.props)) return { ok: false, reason: 'This element is not a custom code block.' };
+      const parsed = parseCustomCode((self.props as Record<string, unknown>)[CUSTOM_CODE_PROP]);
+      if (!parsed.ok || parsed.value.kind !== 'proposal') return { ok: false, reason: 'This block does not name a proposal.' };
+      self.props = { ...(self.props as Record<string, unknown>), [CUSTOM_CODE_PROP]: null };
+      return { ok: true };
+    },
+
     // Remove a stock photo's credit (data-credit-* and the hover title), when
     // the photo it describes was replaced by another picture. An action, so it
     // works on the protected tree and is one undoable step.

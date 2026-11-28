@@ -104,3 +104,42 @@ export function postCustomCode(projectId: string, body: WriteBody): Promise<Clie
     { ms: CUSTOM_CODE_SAVE_TIMEOUT_MS, message: SAVE_TIMEOUT_MESSAGE },
   );
 }
+
+/** A proposal as the panel reads it (plan D120 to D125): never active until a person accepts it. */
+export interface StoredProposal {
+  id: string;
+  source: 'agent' | 'import';
+  title: string;
+  document: string;
+  declaration: CustomCodeDeclaration | null;
+  /** The hash Accept stores, of the code and declaration as read: Accept names it so a changed row is refused. */
+  sha256: string | null;
+  createdAt: string;
+}
+
+export function fetchCustomCodeProposal(projectId: string, proposal: string): Promise<ClientResult<StoredProposal>> {
+  return call<StoredProposal>(`${base(projectId)}?proposal=${encodeURIComponent(proposal)}`, {}, { ms: CUSTOM_CODE_READ_TIMEOUT_MS, message: READ_TIMEOUT_MESSAGE });
+}
+
+/** Accept of a proposal: the server stores the row's code, never anything sent here besides the ids and the hash read. */
+export function acceptCustomCodeProposal(
+  projectId: string,
+  body: { pageId: string; nodeId: string; proposal: string; sha256: string; title: string },
+): Promise<ClientResult<{ sha256: string; created: boolean; title: string }>> {
+  return call(
+    base(projectId),
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
+    { ms: CUSTOM_CODE_SAVE_TIMEOUT_MS, message: 'The server did not answer in time, so the block was not changed. Accept again: the same code is stored only once.' },
+  );
+}
+
+/** True when the promise settles within the time, false when the time runs out first. */
+export async function withinTime(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+  try {
+    return await Promise.race([work.then(() => true as const), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

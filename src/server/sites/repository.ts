@@ -169,11 +169,26 @@ function carriesSiteImagePath(persisted: PersistedSite): boolean {
 const CUSTOM_CODE_HASH = /"sha256":"[0-9a-f]{64}"/;
 
 /** Whether the working copy a save carries names a custom code hash: on a page or in a component definition. */
-function carriesCustomCodeHash(persisted: PersistedSite): boolean {
-  return (
-    (persisted.components != null && CUSTOM_CODE_HASH.test(JSON.stringify(persisted.components))) ||
-    persisted.pages.some((p) => CUSTOM_CODE_HASH.test(JSON.stringify(p.snapshot)))
-  );
+function carriesCustomCodeHash(texts: readonly string[]): boolean {
+  return texts.some((text) => CUSTOM_CODE_HASH.test(text));
+}
+
+/** The working copy a save carries as text, once per save: its pages and its component definitions. */
+function workingCopyTexts(persisted: PersistedSite): string[] {
+  return [...persisted.pages.map((p) => JSON.stringify(p.snapshot)), ...(persisted.components != null ? [JSON.stringify(persisted.components)] : [])];
+}
+
+/** A custom code proposal's id in any text (src/lib/customCode/customCode.ts), keyed as a block names it. */
+const CUSTOM_CODE_PROPOSAL = /"proposal":"[A-Za-z0-9_-]{1,64}"/;
+
+/**
+ * Whether the working copy a save carries names a custom code proposal (plan D124): a branch save that does takes its
+ * main site's row FOR SHARE, so it never commits while a proposal is written for that main site, which prunes the
+ * rows nothing names under the main row's lock (src/server/customCode/proposals.ts). Without it, an undo on a branch
+ * that brought a day-old proposal back could commit between the prune's read and its delete.
+ */
+function carriesCustomCodeProposal(texts: readonly string[]): boolean {
+  return texts.some((text) => CUSTOM_CODE_PROPOSAL.test(text));
 }
 
 /** The uploaded images a save names: in the settings, as a page's sharing image, in an FX scene on a page or in a component. */
@@ -776,7 +791,9 @@ export class SiteRepository {
    *     its budget reads main's blobs and every copy naming them, so it must not interleave with a guarded write
    *     (FOR NO KEY UPDATE), a main save or publish (FOR UPDATE), or another branch save naming code. That lock also
    *     conflicts with an image delete's FOR UPDATE, so it covers what FOR SHARE was taken for. A branch save naming
-   *     no code can only remove names, is never refused and never prunes, so it keeps the shared lock.
+   *     no code can only remove names, is never refused and never prunes, so it keeps the shared lock. A branch
+   *     whose document names a custom code proposal takes the shared lock too (D124): writing a proposal prunes the
+   *     unnamed proposal rows of main under main's FOR NO KEY UPDATE, which this lock waits for and holds off.
    *  3. The site's own row FOR UPDATE, as publish takes it: every other writer of this site's row waits.
    *
    * A site in another workspace matches no row here; writeWorkingCopy refuses it as before. Returns the site's main
@@ -785,8 +802,10 @@ export class SiteRepository {
   private async lockSiteForSave(tx: Prisma.TransactionClient, scope: TenantScope, persisted: PersistedSite): Promise<string | null> {
     const siteId = persisted.siteId;
     await tx.$queryRaw`SELECT 1 FROM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`site_save:${siteId}`}))`;
-    const namesCode = carriesCustomCodeHash(persisted);
-    if (namesCode || carriesSiteImagePath(persisted)) {
+    // Serialised once: both custom code checks read the same text.
+    const texts = workingCopyTexts(persisted);
+    const namesCode = carriesCustomCodeHash(texts);
+    if (namesCode || carriesSiteImagePath(persisted) || carriesCustomCodeProposal(texts)) {
       const own = await tx.$queryRaw<{ branch_of_site_id: string | null }[]>`SELECT branch_of_site_id FROM public.sites WHERE id = ${siteId} AND workspace_id = ${scope.workspaceId}`;
       const mainId = own[0]?.branch_of_site_id;
       if (mainId && namesCode) {

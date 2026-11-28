@@ -223,6 +223,47 @@ describe('applyOperations: refusals write nothing', () => {
     expect((await refused([{ op: 'setProps', nodeId: 'link', props: { 'data-scene': 'three' } }]))[0].reason).toMatch(/data-scene is not set through setProps/);
   });
 
+  it('never sets, changes or removes what a custom code block names (D126)', async () => {
+    const snapshot = JSON.parse(JSON.stringify(getSnapshot(makeProject())));
+    const value = { sha256: 'a'.repeat(64), title: 'Widget' };
+    snapshot.pages.home.appComponentTree.children.push({
+      id: 'block', type: 'div', componentType: 'host', parentId: 'root', props: { customCode: value }, children: [],
+    });
+    for (const props of [{ customCode: null }, { customCode: 'b'.repeat(64) }]) {
+      const project = ProjectModel.create(snapshot);
+      const before = JSON.stringify(getSnapshot(project));
+      const outcome = await run(project, [{ op: 'setProps', nodeId: 'block', props }]);
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) expect(outcome.rejected[0].reason).toMatch(/customCode is never set, changed or removed through setProps/);
+      expect(JSON.stringify(getSnapshot(project))).toBe(before);
+      expect((find(project, 'block')!.props as Record<string, unknown>).customCode).toEqual(value);
+    }
+    // Nor added to a plain element.
+    expect((await refused([{ op: 'setProps', nodeId: 'link', props: { customCode: null } }]))[0].reason).toMatch(/customCode is never set/);
+  });
+
+  it('never moves a custom code block under a link or into another block (review 2, R2-L2)', async () => {
+    const snapshot = JSON.parse(JSON.stringify(getSnapshot(makeProject())));
+    snapshot.pages.home.appComponentTree.children.push(
+      { id: 'block', type: 'div', componentType: 'host', parentId: 'root', props: { customCode: { proposal: 'p1', title: 'Widget' } }, children: [] },
+      { id: 'other', type: 'div', componentType: 'host', parentId: 'root', props: { customCode: null }, children: [] },
+      { id: 'wrap', type: 'div', componentType: 'host', parentId: 'root', props: {}, children: [] },
+    );
+    for (const parentId of ['link', 'other']) {
+      const project = ProjectModel.create(snapshot);
+      const before = JSON.stringify(getSnapshot(project));
+      const outcome = await run(project, [{ op: 'moveNode', nodeId: 'block', to: { parentId } }]);
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) expect(outcome.rejected[0].reason).toMatch(/A custom code block cannot go inside/);
+      expect(JSON.stringify(getSnapshot(project))).toBe(before);
+    }
+    // A box holding a block cannot go under the link either; into a plain box it moves.
+    const project = ProjectModel.create(snapshot);
+    expect((await run(project, [{ op: 'moveNode', nodeId: 'block', to: { parentId: 'wrap' } }])).ok).toBe(true);
+    const moved = await run(project, [{ op: 'moveNode', nodeId: 'wrap', to: { parentId: 'link' } }]);
+    expect(moved.ok).toBe(false);
+  });
+
   it('rejects a handler prop and a javascript link', async () => {
     expect((await refused([{ op: 'setProps', nodeId: 'link', props: { onclick: 'alert(1)' } }]))[0].reason).toMatch(/onclick/);
     expect((await refused([{ op: 'setProps', nodeId: 'link', props: { href: 'javascript:alert(1)' } }]))[0].reason).toMatch(/href/);

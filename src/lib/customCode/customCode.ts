@@ -132,6 +132,31 @@ function largestCluster(text: string): number {
 }
 
 /**
+ * Every character that reads differently from how it runs (plan D123, security reviews 1 L1 and 2 R2-L1): the
+ * title's invisible class above, the controls and the line and paragraph separators. For marking every one in the
+ * proposal view, the joiners included.
+ */
+export const CODE_HIDDEN_CHARACTERS_MARKED = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\ufffc\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/u;
+
+/**
+ * The first character of `code` a proposal may not hold, or null (plan D123): the title's rule, applied to code a
+ * person reads before accepting. Tab, line feed and a carriage return that ends a line before a line feed are the
+ * only controls; the joiners, presentation selectors and keycaps pass only where they shape visible text, exactly as
+ * in a title. A lone carriage return or a U+2028 ends a JavaScript comment without starting a new line in the panel,
+ * and a Hangul filler or a variation selector makes two identical-looking names differ, so each is refused.
+ */
+export function hiddenCharacterInCode(code: string): string | null {
+  const shaped = code
+    .replace(/\r\n/g, '\n')
+    .replace(SCRIPT_JOINER, '')
+    .replace(EMOJI_JOINER, '')
+    .replace(PRESENTATION_AFTER_PICTOGRAPH, '$1')
+    .replace(KEYCAP, '$1');
+  const found = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\ufffc\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/u.exec(shaped);
+  return found ? found[0] : null;
+}
+
+/**
  * The title as shown: white space runs folded to one space and trimmed. A title
  * that is not a string, is empty, is longer than CUSTOM_CODE_TITLE_MAX, or holds a
  * control character, an invisible formatting character or a lone surrogate half is

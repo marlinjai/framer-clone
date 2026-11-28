@@ -65,7 +65,13 @@ export type SiteOpsError =
   | { code: 'rejected'; message: string; rejected: RejectedOperation[] }
   | { code: 'rate_limited'; message: string; retryAfterSec: number }
   | { code: 'unavailable'; message: string; retryAfterSec?: number }
-  | { code: 'failed'; message: string; writtenVersion?: number };
+  | { code: 'failed'; message: string; writtenVersion?: number }
+  /**
+   * proposeCustomCode refused by the custom code rules (plan docs/plans/2026-11-02-sandboxed-custom-code.md, D120
+   * to D123), with the rule's own code: custom_code_off, proposal_limit, too_large, title_invalid,
+   * declaration_invalid, declaration_state and the like.
+   */
+  | { code: 'custom_code_refused'; reason: string; message: string };
 
 export type SiteOpsResult<T> = { ok: true; value: T } | { ok: false; error: SiteOpsError };
 
@@ -241,6 +247,38 @@ export const BatchSchema = z.strictObject({
   expectedVersion: z.number().int().min(1),
   ops: z.array(z.unknown()).min(1).max(MAX_BATCH_OPS),
 });
+
+/** The most characters a proposal's code may have in the request; the 256 kilobyte limit is checked in bytes after. */
+export const MAX_PROPOSAL_CHARACTERS = 300_000;
+
+/**
+ * A custom code proposal (plan docs/plans/2026-11-02-sandboxed-custom-code.md, D7 and D120 to D123): a new block
+ * on a page that names the proposal and shows its fallback until a person accepts the code in the editor.
+ */
+export const ProposeCustomCodeSchema = z.strictObject({
+  siteId: id,
+  expectedVersion: z.number().int().min(1),
+  pageId: id,
+  /** The container the block goes into; the page root when absent. */
+  parentId: id.optional(),
+  /** Position among the parent's children; appended when absent. */
+  index: z.number().int().min(0).optional(),
+  /** What a screen reader announces for the frame, 1 to 200 visible characters. */
+  title: z.string().max(400),
+  /** The block's HTML document, scripts and styles inline (the sandbox contract). */
+  document: z.string().min(1).max(MAX_PROPOSAL_CHARACTERS),
+  /** The page state it reads, writes and emits, its sizing and whether it is interactive; none of either when absent. */
+  declaration: z.unknown().optional(),
+});
+
+export interface ProposeCustomCodeOutcome {
+  siteId: string;
+  version: number;
+  /** The new block's node id. */
+  nodeId: string;
+  /** The proposal's id, which the block names. */
+  proposalId: string;
+}
 
 export interface BatchOutcome {
   siteId: string;

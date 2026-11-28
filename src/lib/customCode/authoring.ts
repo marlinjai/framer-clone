@@ -18,7 +18,7 @@ import {
   utf8ByteLength,
   type CustomCodeDeclaration,
 } from './contract';
-import { readCustomCodeTitle } from './customCode';
+import { hiddenCharacterInCode, readCustomCodeTitle } from './customCode';
 
 /**
  * Whether authoring is offered on this server (decision D99): only the exact
@@ -28,6 +28,23 @@ import { readCustomCodeTitle } from './customCode';
 export function isCustomCodeAvailable(value: unknown): boolean {
   return value === '1';
 }
+
+/**
+ * Why a proposal's code or title may not be shown to a person for Accept, or null (plan D123, security reviews 1 L1
+ * and 2 R2-L1): a person accepts what they read, so nothing in it may read differently from how it runs.
+ */
+export function proposalTextRefusal(code: Pick<CheckedCustomCode, 'title' | 'document'>): CustomCodeRefusal | null {
+  const hidden = hiddenCharacterInCode(code.document) ?? hiddenCharacterInCode(code.title);
+  if (hidden === null) return null;
+  const point = `U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  return refusal(
+    'proposal_hidden_characters',
+    `The code holds ${point}, a character that shows nothing or changes how the text reads (a control, a separator, a direction override, a zero-width or filler character). A person accepts what they read, so remove every such character and propose again.`,
+  );
+}
+
+/** The declaration of a block that reads, writes and emits nothing: a new block's, and a proposal's given none. */
+export const DEFAULT_CUSTOM_CODE_DECLARATION: CustomCodeDeclaration = { reads: [], writes: [], emits: [], sizing: 'fixed', interactive: true };
 
 /** The largest request body the write route reads: far above the largest block, even with every character escaped (D103). */
 export const CUSTOM_CODE_REQUEST_MAX_BYTES = 1024 * 1024;
@@ -53,6 +70,14 @@ export const REFUSAL_STATUS = {
   declaration_state: 422,
   rate_limited: 429,
   site_budget: 413,
+  // Proposals (plan D123 to D125): the row is gone or of another site, its code changed since the person read it,
+  // the saved node names another proposal, or the site holds the most proposals allowed.
+  proposal_not_found: 404,
+  proposal_changed: 409,
+  proposal_mismatch: 409,
+  proposal_limit: 409,
+  proposal_hidden_characters: 400,
+  proposal_placement: 400,
 } as const;
 
 export type RefusalCode = keyof typeof REFUSAL_STATUS;

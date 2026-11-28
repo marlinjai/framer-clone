@@ -28,6 +28,7 @@ import { PRESETS, type PresetNode } from '@/lib/behaviour/presets';
 import { renewCopyIds } from '@/lib/renderer/idRefs';
 import {
   contentModelRefusal,
+  definitionHoldsCustomCode,
   placedDefinitionIds,
   placementRefusal,
   type ComponentDefinitions,
@@ -38,7 +39,7 @@ import { expandPage, literalPageRoots, type PageExpansion } from '@/lib/componen
 import { extractBreakpoints, type ComponentSnapshotLike } from '@/lib/renderer/server/componentSnapshot';
 import type { ComponentNode } from '@/lib/renderer/publish/hydrateBindings';
 import { getComponentEntry } from '@/lib/componentRegistry';
-import { CUSTOM_CODE_PROP } from '@/lib/customCode/customCode';
+import { CUSTOM_CODE_PROP, hasCustomCode, parseCustomCode } from '@/lib/customCode/customCode';
 import { CUSTOM_CODE_FALLBACK_TEXT } from '@/lib/customCode/fallbackText';
 import { CLOSED_SHOP_PART_MESSAGE, INTERACTIVE_SHOP_PART_MESSAGE, LABEL_SHOP_PART_MESSAGE, REQUIRED_SHOP_PART_MESSAGE, buildShopParts, shopPartRefusal, holdsOutsidePart, holdsRequiredShopPart, nearestShopControlId, shopControlKindOf, withoutOutsideRoles, shopLocaleOf, withShopParts, type ShopTreeNode } from '@/lib/commerce/parts';
 import type { ApplyOutcome, GenerationUndoRecord } from '@/lib/ai/pageGen/apply';
@@ -233,6 +234,8 @@ function placementDropRefusal(page: PageLike, definitionId: string, parent: Comp
   if (!definitions) return undefined;
   return placementRefusal(definitions, owningDefinition(page), definitionId)
     ?? contentModelRefusal(definitions, definitionId, tagsUpFrom(page, parent))
+    // A component holding a custom code block follows the block's own placement rule (D123).
+    ?? (definitionHoldsCustomCode(definitions, definitionId) ? customCodeParentRefusal(page, parent) : undefined)
     ?? undefined;
 }
 
@@ -271,6 +274,42 @@ function targetParent(page: PageLike, target: InsertTarget): ComponentInstance |
   return undefined;
 }
 
+/** Elements whose clicks a custom code block's frame would take, or that hold only phrasing content. */
+const CUSTOM_CODE_CLOSED_TAGS: ReadonlySet<string> = new Set(['a', 'button', 'label', 'summary', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+/** Whether this stored subtree holds a custom code block (a node with a `customCode` key), at any depth. */
+function holdsCustomCodeBlock(node: unknown): boolean {
+  const stack: unknown[] = [node];
+  while (stack.length > 0) {
+    const current = stack.pop() as { props?: unknown; children?: unknown } | null;
+    if (!current || typeof current !== 'object') continue;
+    if (hasCustomCode(current.props)) return true;
+    if (Array.isArray(current.children)) stack.push(...current.children);
+  }
+  return false;
+}
+
+/**
+ * Why a node holding a custom code block may not go into `parent` (plan D123, security review 2 R2-L2): never under a
+ * link, a button or the like, whose clicks its frame would take, and never inside another block, whose elements are
+ * that block's fallback. Checked for every move and drop, so a block proposed in a good place cannot be moved to a
+ * bad one afterwards, by an agent's moveNode or a person's drag.
+ */
+function customCodeDropRefusal(page: PageLike, component: ComponentInstance, parent: ComponentInstance): string | undefined {
+  if (!holdsCustomCodeBlock(getSnapshot(component))) return undefined;
+  return customCodeParentRefusal(page, parent);
+}
+
+/** Why a custom code block may not stand inside `parent` (see customCodeDropRefusal), or undefined. */
+export function customCodeParentRefusal(page: PageLike, parent: ComponentInstance): string | undefined {
+  for (let node: ComponentInstance | undefined = parent; node; node = node.parentId ? findComponentInPage(page, node.parentId) : undefined) {
+    const tag = String(node.type).toLowerCase();
+    if (CUSTOM_CODE_CLOSED_TAGS.has(tag)) return `A custom code block cannot go inside <${tag}>: its frame would take the clicks meant for it. Drop it outside.`;
+    if (hasCustomCode(node.props)) return 'A custom code block cannot go inside another custom code block, whose elements are its fallback. Drop it outside.';
+  }
+  return undefined;
+}
+
 /** Why `component` may not go to `target`, in words for the person dragging it. */
 function dropRefusalFor(page: PageLike, component: ComponentInstance, target: InsertTarget): string | undefined {
   const isText = isTextNodeType(component.type);
@@ -280,6 +319,8 @@ function dropRefusalFor(page: PageLike, component: ComponentInstance, target: In
   if (isTextNodeType(parent.type)) return 'Text cannot hold other elements. Drop this next to it instead.';
   if (isPlacementType(parent.type)) return 'A component holds no children. Edit it, or drop this next to it instead.';
   if (isText) return bareTextRefusal(parent.type);
+  const codeRefusal = customCodeDropRefusal(page, component, parent);
+  if (codeRefusal) return codeRefusal;
   for (const definitionId of placedDefinitionIds(getSnapshot(component))) {
     const refusal = placementDropRefusal(page, definitionId, parent);
     if (refusal) return refusal;
@@ -419,6 +460,13 @@ const PageModel = PageWithComponents
   dropRefusal(componentId: string, target: InsertTarget): string | undefined {
     const component = findComponentInPage(self, componentId);
     return component ? dropRefusalFor(self, component, target) : undefined;
+  },
+
+  /** Why a new custom code block may not go to `target` (the placement rule of D123), or undefined; for the reason. */
+  customCodeInsertRefusal(target: InsertTarget): string | undefined {
+    if (target.kind === 'floating') return 'A custom code block goes inside the page, not on the canvas.';
+    const parent = targetParent(self, target);
+    return parent ? customCodeParentRefusal(self, parent) : undefined;
   },
 
   /** Why a placement of this definition may not go to `target`, or undefined. */
@@ -599,17 +647,30 @@ const PageModel = PageWithComponents
   // guarded route, holding one paragraph of fallback in the site language. One action, so one
   // undo step. In the page's tree only, inside or after the selection: never floating, and never
   // where a shop control would refuse it. Returns the block so the caller can select it.
-  insertCustomCodeBlock(target: InsertTarget): ComponentInstance | undefined {
+  // `proposal` (the agent's propose operation, D7 and D122) makes it a proposal block: it names
+  // a proposal row instead of null, which every renderer reads as "no hash", so the fallback shows.
+  insertCustomCodeBlock(target: InsertTarget, proposal?: { proposal: string; title: string }): ComponentInstance | undefined {
     if (target.kind === 'floating') return undefined;
+    let value: { proposal: string; title: string } | null = null;
+    if (proposal) {
+      const parsed = parseCustomCode({ proposal: proposal.proposal, title: proposal.title });
+      if (!parsed.ok || parsed.value.kind !== 'proposal') return undefined;
+      value = { proposal: parsed.value.proposal, title: parsed.value.title };
+    }
     const { parent, index } = insertPlace(self, target);
     if (isTextNodeType(parent.type) || isPlacementType(parent.type) || isVoidTag(String(parent.type))) {
       console.warn('[PageModel] a custom code block needs a parent that holds children');
       return undefined;
     }
+    const placement = customCodeParentRefusal(self, parent);
+    if (placement) {
+      console.warn(`[PageModel] ${placement}`);
+      return undefined;
+    }
     const locale = shopLocaleOf(siteLanguageOf(self));
     const id = uuidv4();
     const block = createIntrinsicComponent(`custom-code-${id}`, 'div', {
-      [CUSTOM_CODE_PROP]: null,
+      [CUSTOM_CODE_PROP]: value,
       style: { width: '100%', minHeight: '240px', position: 'relative' },
     });
     block.setLabel('Custom code');

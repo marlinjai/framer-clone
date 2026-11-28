@@ -192,6 +192,17 @@ describe('createComponentFromSelection', () => {
 });
 
 describe('placing', () => {
+  it('places a component holding a custom code block, even nested, never under a link (D123, review 2)', () => {
+    const widget = definition('widget', host('w', 'div', {}, [host('code', 'div', { customCode: { proposal: 'p1', title: 'Clock' } })]));
+    const frame = definition('frame', host('f', 'section', {}, [placement('fw', 'widget')]));
+    const { project, page } = setup({ widget, frame });
+    fill(page, host('link', 'a', { href: '/menu' }), host('box', 'div'));
+    for (const id of ['widget', 'frame']) {
+      expect(project.placeComponent(page.id, id, { kind: 'parent', parentId: 'link' })).toMatchObject({ ok: false, message: expect.stringMatching(/cannot go inside <a>/) });
+    }
+    expect(project.placeComponent(page.id, 'frame', { kind: 'parent', parentId: 'box' }).ok).toBe(true);
+  });
+
   it('places in one step, on a page and inside a definition', () => {
     const { project, page, history } = setup({ card: CARD, shell: definition('shell', host('s', 'div')) });
     expectOneStep(project, history, () => {

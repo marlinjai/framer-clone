@@ -608,7 +608,11 @@ generator, under a new route `POST /api/ai/import-region`, with the existing per
   state the proposal cannot prove, the line says so. "The AI tried" is not a match.
 
 Custom code is the remaining route for a `left` region, per the plan: `custom-code` in `next` appears only once C4 exists and the site has
-it on. A generator never takes it. Until then a `left` region is a rewrite.
+it on. A generator never takes it. Until then a `left` region is a rewrite. Its action is "Propose as custom code" (sandboxed
+custom code plan, D7 and D120): slice 14 calls the custom code proposal (the site operation `proposeCustomCode`, with `source:
+'import'` from the dialog's door), which needs the region's whole source text as the author wrote it. A `left` line keeps only a
+120 character `excerpt`, so slice 14 keeps the full text of each `left` region in the tab (never stored before the person
+proposes it) and passes it on.
 
 ## Untrusted input
 

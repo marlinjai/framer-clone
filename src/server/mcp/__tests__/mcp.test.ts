@@ -349,6 +349,21 @@ describe('protocol', () => {
     expect(((await unknown.json()) as { error: { code: number } }).error.code).toBe(-32602);
   });
 
+  it('lists and runs propose_custom_code only while the server offers custom code (D120)', async () => {
+    const off = setup();
+    const offList = (await (await off.handler.POST(post(off.key, rpc('tools/list')))).json()) as { result: { tools: Array<{ name: string }> } };
+    expect(offList.result.tools.map((t) => t.name)).not.toContain('propose_custom_code');
+    const offCall = await off.handler.POST(post(off.key, rpc('tools/call', { name: 'propose_custom_code', arguments: {} })));
+    expect(((await offCall.json()) as { error: { code: number } }).error.code).toBe(-32602);
+
+    const { repository } = fakeRepository(3);
+    const on = setup({ deps: { siteOps: { repository, publicBaseHost: 'sites.example', editorHost: 'app.example', branches: NO_BRANCHES, customCodeAvailable: true } } });
+    const onList = (await (await on.handler.POST(post(on.key, rpc('tools/list')))).json()) as { result: { tools: Array<{ name: string; annotations: Record<string, unknown> }> } };
+    const names = onList.result.tools.map((t) => t.name);
+    expect(names.slice(-1)).toEqual(['propose_custom_code']);
+    expect(onList.result.tools.at(-1)!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+  });
+
   it("keeps apply_batch's operation schemas in step with the library's OperationSchema", () => {
     const library = z.toJSONSchema(OperationSchema, { io: 'input' }) as { oneOf?: unknown[]; anyOf?: unknown[] };
     const options = (library.oneOf ?? library.anyOf) as Array<{ properties: Record<string, { const?: string }>; required?: string[] }>;

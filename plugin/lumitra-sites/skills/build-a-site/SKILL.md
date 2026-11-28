@@ -27,6 +27,12 @@ person approves.
 - **Small batches, always on the version you last saw.** Every write to the site's content names
   `expectedVersion` (the shop catalogue writes `create_product`, `update_product`,
   `set_product_options` and `update_variant` take none).
+- **Custom code only when the person asks for it in so many words.** Build every part from the
+  site's own elements. Only when the person asks for custom code (their own HTML and JavaScript),
+  `propose_custom_code` proposes it as a new block: the block shows its fallback text until a person
+  who may manage custom code reads the code in the editor and accepts it. You cannot accept it, it
+  is refused while the site's custom code is not switched on, and a server that offers no custom
+  code does not list the tool at all: then build the part from the site's own elements.
 
 ## 1. Brief
 
