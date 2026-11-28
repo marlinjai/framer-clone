@@ -466,10 +466,17 @@ describe('catalogue write tools through the MCP endpoint', () => {
     const scopeC = catalogScope(otherDb, groupTwo, COMPANY_C);
     const seen = await productSaleState(scopeC.db, scopeC, pin.product.id);
     await updateVariant(scopeC, pin.product.id, pinVariant, { price: 2 });
-    await expect(updateVariant(scopeC, pin.product.id, pinVariant, { price: 3 }, saleStateGuard(scopeC, pin.product.id, seen.digest))).rejects.toMatchObject({
+    await expect(updateVariant(scopeC, pin.product.id, pinVariant, { price: 3 }, saleStateGuard(scopeC, pin.product.id, siteOfC, { saleState: seen.digest }))).rejects.toMatchObject({
       code: 'product_changed',
     });
     expect((await productSaleState(scopeC.db, scopeC, pin.product.id)).variants[0].price).toBe(2);
+    // A change that passed because the shop was not live is refused if it went live before the write.
+    const fresh = await productSaleState(scopeC.db, scopeC, pin.product.id);
+    await expect(updateVariant(scopeC, pin.product.id, pinVariant, { price: 3 }, saleStateGuard(scopeC, pin.product.id, siteOfC, { saleState: fresh.digest, liveKeys: true }))).rejects.toMatchObject({
+      code: 'shop_went_live',
+    });
+    // A text edit is not checked against the sale state: a price moved meanwhile does not refuse it.
+    expect((await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: pin.product.id, description: 'Enamel.' })).product.description).toBe('Enamel.');
 
     // A live price change is asked; an approval of 4500 does not carry 4600.
     const necklace = early.product;

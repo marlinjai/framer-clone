@@ -176,8 +176,10 @@ the SHA-256 fingerprint of exactly that change (tool, site, product, variant, va
 sale state (status, every variant's price and compare-at price, the options: `productSaleState`,
 `src/server/catalog/repository/saleState.ts`), not to the site document's version; it expires after five minutes and
 is spent once; another change with the same approval id gets a new request. A publish's summary names the prices it
-publishes at. The gate writes nothing; every write of an existing product then checks under the product's row lock
-that the sale state is still the one the gate read, and refuses with `product_changed` otherwise. So a price changed
+publishes at. The gate writes nothing; every write of an existing product that changes its status, prices or options
+then checks under the product's row lock that the sale state is still the one the gate read, and refuses with
+`product_changed` otherwise (a text edit is not checked, so a price moved meanwhile never refuses it); a change that
+passed only because the shop was not live also checks there that it still is not (`shop_went_live` otherwise). So a price changed
 on a draft after the person's yes cannot go live under that yes (the publish is asked again, with the new price), and
 a price change that passed the gate while the product was a draft cannot land after a publish that raced it (found by
 the access review of 2026-11-28).
