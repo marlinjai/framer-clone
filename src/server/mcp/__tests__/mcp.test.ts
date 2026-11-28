@@ -322,17 +322,18 @@ describe('protocol', () => {
     expect(result.tools.map((t) => t.name)).toEqual([
       'list_sites', 'get_site', 'get_page', 'describe_vocabulary', 'create_site', 'apply_batch', 'announce_sections', 'clear_sections',
       'generate_page', 'find_images', 'preview_url', 'publish', 'list_revisions', 'rollback', 'list_products', 'get_product',
-      'create_product', 'update_product', 'set_product_options', 'update_variant',
+      'create_product', 'update_product', 'set_product_options', 'update_variant', 'adjust_stock', 'set_stock',
     ]);
     const byName = Object.fromEntries(result.tools.map((t) => [t.name, t]));
     for (const name of ['list_sites', 'get_site', 'get_page', 'describe_vocabulary', 'preview_url', 'list_revisions', 'find_images', 'list_products', 'get_product']) {
       expect(byName[name].annotations.readOnlyHint).toBe(true);
     }
-    for (const name of ['create_product', 'update_product', 'set_product_options', 'update_variant']) {
+    for (const name of ['create_product', 'update_product', 'set_product_options', 'update_variant', 'adjust_stock', 'set_stock']) {
       expect(byName[name].annotations).toMatchObject({ readOnlyHint: false, idempotentHint: true, openWorldHint: false });
     }
     expect(byName.set_product_options.annotations.destructiveHint).toBe(true);
     expect(byName.create_product.inputSchema.required).toEqual(expect.arrayContaining(['siteId', 'idempotencyKey', 'title']));
+    expect(byName.adjust_stock.inputSchema.required).toEqual(expect.arrayContaining(['siteId', 'productId', 'variantId', 'delta', 'idempotencyKey']));
     for (const name of ['publish', 'rollback', 'apply_batch', 'generate_page']) {
       expect(byName[name].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
     }

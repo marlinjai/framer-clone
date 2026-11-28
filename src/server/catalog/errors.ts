@@ -31,7 +31,8 @@ export type CatalogErrorCode =
   | 'IMAGE_LIMIT'
   | 'UNKNOWN_SITE'
   | 'WRONG_SITE'
-  | 'SITE_OWNED';
+  | 'SITE_OWNED'
+  | 'IDEMPOTENCY_KEY_REUSED';
 
 export class CatalogError extends Error {
   readonly code: CatalogErrorCode;

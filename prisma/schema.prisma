@@ -957,7 +957,7 @@ model CatalogOperationAudit {
   // Extra ids about the actor (a key's service account) and its display label, never a secret.
   actorDetail Json?  @map("actor_detail")
 
-  // The tool: create_product, update_product, set_product_options, update_variant.
+  // The tool: create_product, update_product, set_product_options, update_variant, adjust_stock, set_stock.
   tool      String
   productId String  @map("product_id")
   variantId String? @map("variant_id")

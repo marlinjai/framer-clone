@@ -42,7 +42,7 @@ import { MAX_OPTION_VALUES, MAX_OPTIONS, MAX_VARIANTS, type OptionInput, type Pr
 
 import { CatalogError, invalid, invalidField, notFound, withDbErrors } from '../errors';
 import type { CatalogScope } from '../scope';
-import { getProduct, MAX_CENTS } from './products';
+import { getProduct, MAX_CENTS, type ProductGuard } from './products';
 import { generatedSku, insertVariant, liveVariant, lockProduct, setBasePrice, touchProduct, variantFigures } from './shared';
 
 const optionsInput = z
@@ -84,7 +84,7 @@ function combinations(valueIds: string[][]): string[][] {
 }
 
 /** Replace the product's options with these and regenerate its variant matrix (see the file header). */
-export async function setOptions(scope: CatalogScope, productId: string, input: OptionInput[]): Promise<ProductDetail> {
+export async function setOptions(scope: CatalogScope, productId: string, input: OptionInput[], guard?: ProductGuard): Promise<ProductDetail> {
   const parsed = optionsInput.safeParse(input);
   if (!parsed.success) throw invalid(parsed.error.issues.map((i) => ({ ...i, path: ['options', ...i.path] })));
   const wanted = parsed.data;
@@ -92,6 +92,7 @@ export async function setOptions(scope: CatalogScope, productId: string, input: 
   await withDbErrors(() =>
     scope.db.transaction().execute(async (trx) => {
       const product = await lockProduct(trx, scope, productId);
+      if (guard) await guard(trx);
       if (product.kind === 'service') {
         throw new CatalogError('SHAPE', 'a service has no options; make it a product first', { field: 'options' });
       }
@@ -325,13 +326,20 @@ export type VariantInput = z.input<typeof variantInput>;
  * backorder, its image. A service's variant never tracks stock. A variant's
  * image is one of the product's images; it becomes that variant's only image.
  */
-export async function updateVariant(scope: CatalogScope, productId: string, variantId: string, input: VariantInput): Promise<ProductDetail> {
+export async function updateVariant(
+  scope: CatalogScope,
+  productId: string,
+  variantId: string,
+  input: VariantInput,
+  guard?: ProductGuard,
+): Promise<ProductDetail> {
   const parsed = variantInput.safeParse(input);
   if (!parsed.success) throw invalid(parsed.error.issues);
   const args = parsed.data;
   await withDbErrors(() =>
     scope.db.transaction().execute(async (trx) => {
       const product = await lockProduct(trx, scope, productId);
+      if (guard) await guard(trx);
       const variant = await liveVariant(trx, scope, productId, variantId);
       const t = scope.tenantId;
       if (product.kind === 'service' && (args.manageInventory || args.allowBackorder)) {

@@ -80,9 +80,10 @@ Motion follows these rules, without exception:
 5. When the site sells something, `list_products` and `get_product` (with the `siteId`) show its
    shop catalogue: products, variants, prices in cents and stock. Use their real titles and prices
    in the pages you write. With an owner or admin key you can also add and change products
-   (`create_product`, `update_product`, `set_product_options`, `update_variant`): make them as drafts,
-   always with your own `idempotencyKey`, and publish them only when the person asks. Stock levels and
-   photos stay with the person in the editor's Catalog.
+   (`create_product`, `update_product`, `set_product_options`, `update_variant`) and their stock
+   (`adjust_stock` for a delivery or breakage, `set_stock` after a stocktake): make products as drafts,
+   always with your own `idempotencyKey` where a tool asks for one, and publish them only when the person
+   asks. Photos stay with the person in the editor's Catalog.
 
 ## 4. Structure first, then sections
 

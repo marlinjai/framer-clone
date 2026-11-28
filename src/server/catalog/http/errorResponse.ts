@@ -37,6 +37,7 @@ const STATUS: Record<CatalogErrorCode, number> = {
   UNKNOWN_SITE: 404,
   WRONG_SITE: 409,
   SITE_OWNED: 409,
+  IDEMPOTENCY_KEY_REUSED: 409,
 };
 
 const MESSAGES: Partial<Record<CatalogErrorCode, string>> = {

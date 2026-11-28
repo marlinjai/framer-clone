@@ -1,6 +1,6 @@
 // src/server/mcp/__tests__/mcp-catalog-writes.itest.ts
 //
-// The catalogue write tools of the MCP endpoint (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slice 3a)
+// The catalogue write tools of the MCP endpoint (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slices 3a and 3b)
 // against a REAL Postgres, through the REAL route (src/app/api/mcp/route.ts), the REAL key verification and two
 // REAL provisioned shop schemas, written as the low-privilege commerce role. The outside services are mocked as in
 // mcp-catalog.itest.ts, whose setup this file follows.
@@ -15,11 +15,20 @@
 //   - a branch id creates in its main site's catalogue;
 //   - the site gate: a product of another site of the same company is not_found, a product shared by every site of
 //     a company not yet assigned is shared_catalogue, a company item of an assigned company is not_found;
+//   - stock (3b): set_stock and adjust_stock book through the ledger (one movement each, the company in the
+//     request id); the same adjust again books nothing (replayed), the same key with another delta is refused,
+//     two companies of one tenant group with the same key string each get their own movement, an untracked
+//     variant and a change below zero are refused, and nothing is booked on a refusal;
+//   - live shop (Marlin, 2026-11-28): on live Stripe keys, a company whose Stripe account takes charges, or whose
+//     site has a paid Stripe order, is asked first: publishing a product (create or update), changing a published
+//     product's price, and options on a published product answer approvalRequired and write nothing; the person's
+//     approval of exactly that change lets the repeat through; an approval of another change does not; pre-launch,
+//     on test keys, with a paid demo order only, and for drafts and stock nothing is asked;
 //   - refusals write nothing (product rows and audit rows counted): another company of the same tenant group,
 //     a company of another tenant group, a key whose company role is member.
 // All data is synthetic. Runs only under `pnpm test:integration` (Docker Postgres).
 
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 
@@ -62,9 +71,12 @@ import { clearKeyCache } from '@/lib/auth-machine';
 import { POST } from '@/app/api/mcp/route';
 import { newTenantId, openBooksEnv, provisionAnotherGroup, type BooksEnv } from '@/server/books/__tests__/booksFixtures';
 import { createProduct, updateProduct, updateProductIfUntouched } from '@/server/catalog/repository/products';
-import { idempotentProductId } from '@/server/catalogOps/writes';
+import { idempotentProductId, saleStateGuard } from '@/server/catalogOps/writes';
+import { productSaleState } from '@/server/catalog/repository/saleState';
+import { updateVariant } from '@/server/catalog/repository/variants';
 import { catalogScope } from '@/server/catalog/scope';
 import { toJsonb } from '@/server/books/snapshots';
+import { getApprovalStore } from '@/server/mcp/approvals';
 import { getSiteBranchRepository } from '@/server/sites/branches/repository';
 
 let prisma: PrismaClient;
@@ -72,6 +84,8 @@ let env: BooksEnv;
 let groupOne: string;
 let groupTwo: string;
 let otherDb: BooksEnv['appDb'];
+let otherOwnerDb: BooksEnv['ownerDb'];
+const provisionAnotherGroupDb = async () => otherOwnerDb;
 let nextId = 1;
 
 const COMPANY_A = newTenantId();
@@ -147,6 +161,7 @@ beforeAll(async () => {
   const other = await provisionAnotherGroup(env, 'mcp-catalog-writes-2');
   groupTwo = other.tgId;
   otherDb = other.appDb;
+  otherOwnerDb = other.ownerDb;
   state.dbs[groupOne] = env.appDb;
   state.dbs[groupTwo] = other.appDb;
   state.structure[COMPANY_A] = { groupIds: [groupOne], workspaceIds: [WS.a] };
@@ -333,6 +348,182 @@ describe('catalogue write tools through the MCP endpoint', () => {
     expect((await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: made.product.id, status: 'published' })).product.status).toBe('published');
   });
 
+  it('stock: set and adjust book through the ledger, a repeat books nothing, a reused key or a change below zero is refused', async () => {
+    const ring = await shopRing('stock-0001');
+    const variant = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product.variants[0];
+    const movements = () =>
+      env.appDb
+        .selectFrom('stock_movement')
+        .select(['quantity', 'request_id', 'ref_id'])
+        .where('ref_id', '=', variant.id)
+        .orderBy('created_at')
+        .execute();
+    const stockOf = (p: { variants: Array<{ id: string; stock: number | null }> }) => p.variants.find((v) => v.id === variant.id)?.stock;
+
+    expect(stockOf((await ok(KEY_A, 'set_stock', { siteId: shopSite, productId: ring, variantId: variant.id, available: 5 })).product)).toBe(5);
+    const audits = await auditCount(COMPANY_A);
+    // Setting the count it already has books nothing and leaves no audit row.
+    expect(stockOf((await ok(KEY_A, 'set_stock', { siteId: shopSite, productId: ring, variantId: variant.id, available: 5 })).product)).toBe(5);
+    expect(await auditCount(COMPANY_A)).toBe(audits);
+    const delivery = await ok(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 3, idempotencyKey: 'delivery-0017' });
+    expect(delivery).toMatchObject({ replayed: false });
+    expect(stockOf(delivery.product)).toBe(8);
+    expect(await auditCount(COMPANY_A)).toBe(audits + 1);
+    const booked = await movements();
+    expect(booked.map((m) => Number(m.quantity))).toEqual([5, 3]);
+    expect(booked[1].request_id).toMatch(new RegExp(`^agent:${COMPANY_A}:key-catw-key-a:[0-9a-f]{64}$`));
+
+    // The same call again books nothing; the same key with another delta is refused and books nothing.
+    const again = await ok(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 3, idempotencyKey: 'delivery-0017' });
+    expect(again).toMatchObject({ replayed: true });
+    expect(stockOf(again.product)).toBe(8);
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: -1, idempotencyKey: 'delivery-0017' })).toMatchObject({
+      code: 'idempotency_key_reused',
+    });
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: -9, idempotencyKey: 'breakage-0001' })).toMatchObject({
+      code: 'invalid_input',
+    });
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 0, idempotencyKey: 'nothing-0001' })).toMatchObject({
+      code: 'invalid_input',
+    });
+    expect((await movements()).length).toBe(2);
+    expect(await auditCount(COMPANY_A)).toBe(audits + 1);
+    // A retry after tracking was turned off still reports the change it booked.
+    await ok(KEY_A, 'update_variant', { siteId: shopSite, productId: ring, variantId: variant.id, manageInventory: false });
+    expect(await ok(KEY_A, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: variant.id, delta: 3, idempotencyKey: 'delivery-0017' })).toMatchObject({ replayed: true });
+    await ok(KEY_A, 'update_variant', { siteId: shopSite, productId: ring, variantId: variant.id, manageInventory: true });
+    expect((await movements()).length).toBe(2);
+
+    // An untracked variant (a service) has no stock to move.
+    const service = (await ok(KEY_A, 'list_products', { siteId: shopSite, q: 'sizing' })).items[0];
+    const serviceVariant = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: service.id })).product.variants[0].id;
+    expect(await refusal(KEY_A, 'adjust_stock', { siteId: shopSite, productId: service.id, variantId: serviceVariant, delta: 1, idempotencyKey: 'service-0001' })).toMatchObject({
+      code: 'stock_not_tracked',
+    });
+    // Another site's gate holds for stock too.
+    expect(await refusal(KEY_A, 'set_stock', { siteId: popupSite, productId: ring, variantId: variant.id, available: 1 })).toMatchObject({ code: 'not_found' });
+
+    // Company B (same schema, so the same ledger table) uses the same key string on its own product: its own movement.
+    const bProduct = (await ok(KEY_B, 'create_product', { siteId: siteOfB, idempotencyKey: 'b-bangle-01', title: 'B Bangle', price: 900 })).product;
+    const bVariant = bProduct.variants[0];
+    const bMoved = await ok(KEY_B, 'adjust_stock', { siteId: siteOfB, productId: bProduct.id, variantId: bVariant.id, delta: 4, idempotencyKey: 'delivery-0017' });
+    expect(bMoved).toMatchObject({ replayed: false });
+    expect(bMoved.product.variants[0].stock).toBe(4);
+    expect(stockOf((await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product)).toBe(8);
+  });
+
+  it('live shop: real orders mean a person approves publishing and live price changes, and nothing is written before', async () => {
+    const credential = (...parts: string[]) => `${parts.join('_')}_${randomBytes(12).toString('hex')}`;
+    const liveKeys = () => {
+      vi.stubEnv('STRIPE_SECRET_KEY', credential('sk', 'live'));
+      vi.stubEnv('STRIPE_WEBHOOK_SECRET', credential('whsec'));
+      vi.stubEnv('STRIPE_CONNECT_CLIENT_ID', credential('ca'));
+    };
+    const cProducts = () => productRows(otherDb, COMPANY_C);
+    liveKeys();
+
+    // Pre-launch (no Stripe account, no paid order): publishing needs no yes.
+    const early = await ok(KEY_C, 'create_product', { siteId: siteOfC, idempotencyKey: 'c-live-0001', title: 'C Necklace', price: 6000, status: 'published' });
+    expect(early).toMatchObject({ product: { status: 'published' } });
+
+    // Real payments switched on: the company's Stripe account takes charges.
+    await (await provisionAnotherGroupDb()).insertInto('payment_account')
+      .values({ tenant_id: COMPANY_C, provider: 'stripe', account_id: `acct_${randomBytes(6).toString('hex')}`, charges_enabled: true, details_submitted: true, updated_at: new Date() })
+      .execute();
+    const before = await cProducts();
+    const asked = await ok(KEY_C, 'create_product', { siteId: siteOfC, idempotencyKey: 'c-live-0002', title: 'C Brooch', price: 4000, status: 'published' });
+    expect(asked).toMatchObject({ approvalRequired: true });
+    expect(asked.summary).toContain('"C Brooch"');
+    expect(asked.summary).toContain('40.00 EUR');
+    expect(asked.approvalUrl).toContain(`/projects/${siteOfC}/confirm/`);
+    expect(await cProducts()).toEqual(before);
+    // A draft needs no yes.
+    const draft = await ok(KEY_C, 'create_product', { siteId: siteOfC, idempotencyKey: 'c-live-0003', title: 'C Draft ring', price: 1000 });
+    expect(draft.product.status).toBe('draft');
+    expect((await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: draft.product.id, variantId: draft.product.variants[0].id, price: 1200 })).product.variants[0].price).toBe(1200);
+
+    // The person approves exactly that create; the repeat with approvalId goes through.
+    expect(getApprovalStore().decide(asked.approvalId, 'person-c', 'approve').kind).toBe('decided');
+    const made = await ok(KEY_C, 'create_product', {
+      siteId: siteOfC, idempotencyKey: 'c-live-0002', title: 'C Brooch', price: 4000, status: 'published', approvalId: asked.approvalId,
+    });
+    expect(made.product).toMatchObject({ title: 'C Brooch', status: 'published' });
+
+    // The yes is for the prices it was shown: a price changed on the draft after the yes makes the approval fit no
+    // longer, and the publish is asked again (with the new price in the summary).
+    const pin = await ok(KEY_C, 'create_product', { siteId: siteOfC, idempotencyKey: 'c-live-0004', title: 'C Pin', price: 3000 });
+    const pinVariant = pin.product.variants[0].id;
+    const publishPin = await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: pin.product.id, status: 'published' });
+    expect(publishPin).toMatchObject({ approvalRequired: true });
+    expect(publishPin.summary).toContain('30.00 EUR');
+    getApprovalStore().decide(publishPin.approvalId, 'person-c', 'approve');
+    expect((await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: pin.product.id, variantId: pinVariant, price: 1 })).product.variants[0].price).toBe(1);
+    const again = await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: pin.product.id, status: 'published', approvalId: publishPin.approvalId });
+    expect(again).toMatchObject({ approvalRequired: true });
+    expect(again.summary).toContain('0.01 EUR');
+    expect((await ok(KEY_C, 'get_product', { siteId: siteOfC, productId: pin.product.id })).product.status).toBe('draft');
+    // A write checked against a sale state that changed meanwhile (a call racing it) is refused under the lock.
+    const scopeC = catalogScope(otherDb, groupTwo, COMPANY_C);
+    const seen = await productSaleState(scopeC.db, scopeC, pin.product.id);
+    await updateVariant(scopeC, pin.product.id, pinVariant, { price: 2 });
+    await expect(updateVariant(scopeC, pin.product.id, pinVariant, { price: 3 }, saleStateGuard(scopeC, pin.product.id, seen.digest))).rejects.toMatchObject({
+      code: 'product_changed',
+    });
+    expect((await productSaleState(scopeC.db, scopeC, pin.product.id)).variants[0].price).toBe(2);
+
+    // A live price change is asked; an approval of 4500 does not carry 4600.
+    const necklace = early.product;
+    const priceAsked = await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: necklace.id, variantId: necklace.variants[0].id, price: 4500 });
+    expect(priceAsked).toMatchObject({ approvalRequired: true });
+    expect(priceAsked.summary).toContain('from 60.00 EUR to 45.00 EUR');
+    getApprovalStore().decide(priceAsked.approvalId, 'person-c', 'approve');
+    const other = await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: necklace.id, variantId: necklace.variants[0].id, price: 4600, approvalId: priceAsked.approvalId });
+    expect(other).toMatchObject({ approvalRequired: true });
+    expect(other.approvalId).not.toBe(priceAsked.approvalId);
+    expect((await ok(KEY_C, 'get_product', { siteId: siteOfC, productId: necklace.id })).product.variants[0].price).toBe(6000);
+    const priced = await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: necklace.id, variantId: necklace.variants[0].id, price: 4500, approvalId: priceAsked.approvalId });
+    expect(priced.product.variants[0].price).toBe(4500);
+    // Options on a published product are asked; stock, texts and archiving are not.
+    expect(await ok(KEY_C, 'set_product_options', { siteId: siteOfC, productId: necklace.id, options: [{ title: 'Length', values: ['40', '45'] }] })).toMatchObject({ approvalRequired: true });
+    expect((await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: necklace.id, description: 'Gold.' })).product.description).toBe('Gold.');
+    expect((await ok(KEY_C, 'set_stock', { siteId: siteOfC, productId: necklace.id, variantId: necklace.variants[0].id, available: 2 })).product.variants[0].stock).toBe(2);
+    expect((await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: necklace.id, status: 'archived' })).product.status).toBe('archived');
+    // Bringing it back on sale is publishing again.
+    expect(await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: necklace.id, status: 'published' })).toMatchObject({ approvalRequired: true });
+
+    // On Stripe's test keys no real money moves: nothing is asked.
+    vi.stubEnv('STRIPE_SECRET_KEY', credential('sk', 'test'));
+    expect((await ok(KEY_C, 'update_product', { siteId: siteOfC, productId: necklace.id, status: 'published' })).product.status).toBe('published');
+    liveKeys();
+
+    // Account switched off: a paid DEMO order does not count, a paid Stripe order of this site does.
+    const db = await provisionAnotherGroupDb();
+    await db.updateTable('payment_account').set({ charges_enabled: false }).where('tenant_id', '=', COMPANY_C).execute();
+    const paidOrder = async (provider: 'demo' | 'stripe') => {
+      const id = randomUUID();
+      const at = new Date();
+      await db
+        .insertInto('order')
+        .values({
+          id, tenant_id: COMPANY_C, site_id: siteOfC, order_number: `ORD-LIVE-${randomUUID()}`, request_id: `live-${randomUUID()}`,
+          currency_code: 'EUR', tax_region: 'DE', subtotal: 4500, tax_amount: 0, total: 4500, created_at: at, updated_at: at,
+        })
+        .execute();
+      await db
+        .insertInto('order_payment')
+        .values({ tenant_id: COMPANY_C, order_id: id, provider, amount: 4500, currency_code: 'EUR', application_fee_amount: 45, buyer: toJsonb({}), expires_at: at, updated_at: at })
+        .execute();
+      await db.updateTable('order_payment').set({ status: 'paid', paid_at: at }).where('order_id', '=', id).execute();
+    };
+    const variantNow = (await ok(KEY_C, 'get_product', { siteId: siteOfC, productId: necklace.id })).product.variants[0].id;
+    await paidOrder('demo');
+    expect((await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: necklace.id, variantId: variantNow, price: 4700 })).product.variants[0].price).toBe(4700);
+    await paidOrder('stripe');
+    expect(await ok(KEY_C, 'update_variant', { siteId: siteOfC, productId: necklace.id, variantId: variantNow, price: 4800 })).toMatchObject({ approvalRequired: true });
+    vi.unstubAllEnvs();
+    vi.stubEnv('PUBLIC_SITE_BASE_HOST', 'sites.itest');
+  });
+
   it('another company, another tenant group and a member key change nothing and leave no audit row', async () => {
     const ring = await shopRing('authz-0001');
     const rowsA = await productRows(env.appDb, COMPANY_A);
@@ -346,9 +537,12 @@ describe('catalogue write tools through the MCP endpoint', () => {
     // A member of company A.
     expect(await refusal(KEY_MEMBER, 'create_product', { siteId: shopSite, idempotencyKey: 'member-0001', title: 'Planted' })).toMatchObject({ code: 'forbidden' });
     expect(await refusal(KEY_MEMBER, 'update_product', { siteId: shopSite, productId: ring, title: 'Taken' })).toMatchObject({ code: 'forbidden' });
+    const ringVariant = (await ok(KEY_A, 'get_product', { siteId: shopSite, productId: ring })).product.variants[0].id;
+    expect(await refusal(KEY_MEMBER, 'adjust_stock', { siteId: shopSite, productId: ring, variantId: ringVariant, delta: 5, idempotencyKey: 'member-0002' })).toMatchObject({ code: 'forbidden' });
+    expect(await refusal(KEY_B, 'set_stock', { siteId: siteOfB, productId: ring, variantId: ringVariant, available: 0 })).toMatchObject({ code: 'not_found' });
     expect(await productRows(env.appDb, COMPANY_A)).toEqual(rowsA);
     expect(await auditCount(COMPANY_A)).toBe(auditsA);
-    expect(await auditCount(COMPANY_B)).toBe(0);
-    expect((await productRows(env.appDb, COMPANY_B)).length).toBe(0);
+    // Company B's own products (made in the stock test) are its only rows: nothing of A's became B's.
+    expect((await productRows(env.appDb, COMPANY_B)).every((r) => r.site_id === siteOfB)).toBe(true);
   });
 });

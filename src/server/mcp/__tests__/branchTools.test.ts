@@ -378,8 +378,8 @@ describe('the switch', () => {
     expect(init.instructions).toContain(`at most ${MAX_OPEN_BRANCHES_PER_SITE} open branches`);
   });
 
-  it('exactly publish, rollback and merge_branch ask the person, and merge_branch only exists with branches on', () => {
-    expect(TOOLS.filter((t) => t.confirms).map((t) => t.name).sort()).toEqual(['merge_branch', 'publish', 'rollback']);
+  it('exactly publish, rollback, merge_branch and the live shop catalogue changes ask the person, and merge_branch only exists with branches on', () => {
+    expect(TOOLS.filter((t) => t.confirms).map((t) => t.name).sort()).toEqual(['create_product', 'merge_branch', 'publish', 'rollback', 'set_product_options', 'update_product', 'update_variant']);
     expect(TOOLS.filter((t) => t.branches).map((t) => t.name)).toEqual(BRANCH_TOOL_NAMES);
   });
 });

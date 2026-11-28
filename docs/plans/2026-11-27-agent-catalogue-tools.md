@@ -154,14 +154,44 @@ On every call, in order, first failure wins:
 5. The rows: every query filters on the key's company, and (after a per-project migration) on the verified site.
    Another company's or another site's product id answers `not_found`.
 
-## Live shop changes (separate from authorization)
+## Live shop changes (decided by Marlin on 2026-11-28: "as recommended")
 
-Authorization above decides who may change a catalogue. Separately, this plan proposes **no extra confirmation**
-before an agent publishes a product or changes a price: an admin key equals a person with `editSite`, who has no
-such step either; every write is reversible (archive, the old price) and audited; Fritzenkoetter's shop is not
-live. This proposal is not an approval to change any live shop: before an agent works on a shop that already
-sells, Marlin decides whether those two changes need a person's yes (the site publish's confirmation exists to
-reuse).
+Authorization above decides who may change a catalogue. Separately, Marlin decided on 2026-11-28 how much a person
+must confirm: **nothing extra while a site's shop is pre-launch; once it takes real orders, an agent's publish of a
+product and any change of a live price need a person's yes**, through the site publish confirmation (the client's
+dialog, or the approval link a person with `publishSite` opens in the editor). Built in slice 3b.
+
+**"Takes real orders"**, concretely (`shopTakesRealOrders`, `src/server/catalog/repository/liveShop.ts`): the platform
+runs on Stripe's live keys (on test keys no real money moves; `isStripeTestMode`), AND either the company's Stripe
+account may take charges (`payment_account.charges_enabled`: real payments are switched on), or a Stripe payment of an
+order of this site was paid (`order_payment.paid_at`, even if the account has since been switched off). The demo
+payment provider never counts. Stripe is per company, so a company with live payments has every one of its sites
+counted: a draft site of such a company is asked too, which errs towards asking.
+
+**What is asked** (`src/server/catalogOps/liveGate.ts`): `create_product` with status published; `update_product` to
+published from draft or archived; `update_variant` that changes the price or compare-at price of a published product's
+variant; `set_product_options` on a published product (it adds or removes buyable variants with their prices). Not
+asked: drafts, texts, tax and SEO fields, archiving (takes off sale), stock. The approval (kind `catalog`) is bound to
+the SHA-256 fingerprint of exactly that change (tool, site, product, variant, values) plus, for an existing product, its
+sale state (status, every variant's price and compare-at price, the options: `productSaleState`,
+`src/server/catalog/repository/saleState.ts`), not to the site document's version; it expires after five minutes and
+is spent once; another change with the same approval id gets a new request. A publish's summary names the prices it
+publishes at. The gate writes nothing; every write of an existing product then checks under the product's row lock
+that the sale state is still the one the gate read, and refuses with `product_changed` otherwise. So a price changed
+on a draft after the person's yes cannot go live under that yes (the publish is asked again, with the new price), and
+a price change that passed the gate while the product was a draft cannot land after a publish that raced it (found by
+the access review of 2026-11-28).
+
+**How it is tested**: `mcp-catalog-writes.itest.ts`, through the real route, with the platform's Stripe keys stubbed
+as live (built at run time) or test keys: pre-launch nothing is asked; with `charges_enabled` the four changes answer
+`approvalRequired` and write nothing (rows counted), the person's approval of exactly that change lets the repeat
+through, an approval of another price does not; drafts, texts, stock and archiving are not asked; on test keys nothing
+is asked; with the account switched off a paid demo order does not count and a paid Stripe order of the site does.
+The same test changes a draft's price after the publish was approved (the approval no longer fits, the summary shows
+the new price, nothing is published) and runs a write against a sale state that changed meanwhile (`product_changed`,
+the other price kept); both were mutation-checked by removing the sale state from the fingerprint and the check under
+the lock. `approvals.test.ts` proves the approval survives a page edit while the person decides and fits no other
+fingerprint.
 
 ## Decided here (say so if you disagree)
 
@@ -209,7 +239,7 @@ reuse).
 | Company in the stock request id | one company's key turning another company's stock movement into a no-op | built |
 | Per-key read and write rate limits | a runaway agent loop | exists (reused) |
 | Audit row per write | (not a guard) lets the owner and the operator see what an agent changed | built |
-| A person's yes before a product goes live or a live price changes | a confused or prompt-injected agent changing a shop that sells | **not built**, see "Live shop changes"; Marlin decides before any live shop |
+| A person's yes before a product goes live or a live price changes, on a shop that takes real orders | a confused or prompt-injected agent changing a shop that sells | decided by Marlin 2026-11-28, built in slice 3b (see "Live shop changes") |
 
 ## Tools
 
@@ -392,9 +422,36 @@ another company's and siteless rows unchanged) and the delete route's unit tests
   `site_operation_audits`: a write still running when a company's erasure commits its last batch can leave one row
   after it (no foreign key to the site); a write starting after the site rows are gone fails its site lookup, and the erasure follows auth-brain's deletion of the company, so its keys stop verifying; a later delivery of the same event deletes nothing again, so such a row is removed by hand (operator).
 - **Writes count against the key's write budget** (one write of a key at a time, the site writes' limiter).
-- **A person's yes before publishing or changing a live price**: still Marlin's (see "Live shop changes"); the
-  question went to the coordinator on 2026-11-28 with the default "no extra step". The agent instructions tell an
-  agent to make products as drafts and publish only when the person asks.
+- **A person's yes before publishing or changing a live price**: decided by Marlin on 2026-11-28 (see "Live shop
+  changes"), built in slice 3b. The agent instructions also tell an agent to make products as drafts and publish only
+  when the person asks.
+
+### Slice 3b: stock writes (decided here, say so if you disagree)
+
+- **`adjust_stock` is a new repository function, not ledger code in the operations layer**: `adjustVariantStock` in
+  `src/server/catalog/repository/stock.ts` shares `setVariantStock`'s preparation (the variant must track stock and
+  have a SKU, its inventory item and the default location's level are created when missing, every level of the item
+  is locked in id order) and books one `adjust` movement under the caller's request id.
+- **The replay check reads the ledger after the locks**: a movement already under the request id is a replay
+  (`replayed: true`, nothing booked) only when it is an `adjust` of the same signed quantity for the same variant;
+  anything else is `idempotency_key_reused` (409), never the ledger's silent no-op. A concurrent insert of the same
+  request id (`DuplicateRequestError`, now exported) is read back and judged the same way.
+- **Request id** `agent:<company>:<actor kind>-<actor id>:<sha256 of the key>`: the company keeps two companies of one
+  tenant group (one ledger table) apart; the key itself is never stored. Proven: company B with company A's key string
+  gets its own movement; a mutation without the company fails the test.
+- **Limits**: a delta of zero is `invalid_input`; the available stock cannot go below zero (`invalid_input`, a
+  sentence with the units available) nor above the catalogue's maximum; below what open orders reserved is
+  `stock_below_reserved`, as in the editor. `set_stock` is the editor's declarative "set available to N".
+- **Audit**: one row per booked change (`adjust_stock`, `set_stock`, with the variant id); none for a replay, none for
+  a `set_stock` to the count already in stock.
+- **Review fixes (2026-11-28)**: two calls with one key on two variants (different level rows, so not serialised by
+  the locks) could let the second be swallowed by the ledger's silent no-op on a known request id; the row under the
+  request id is now re-read inside the transaction after booking and must be this change (a deterministic test of that
+  race is not practical; the sequential refusal is tested). A replay is answered before the variant's checks, so a
+  retry after tracking was turned off still reports its change. Two first edits of a fresh SKU at once share one stock
+  record instead of failing as a duplicate SKU. A delivery smaller than a backlog cannot occur: 001 keeps reserved at
+  or below stocked, so available is never negative. A stock record left behind by a freed SKU is older than this slice
+  and has its own ROADMAP line.
 
 ## Proof
 

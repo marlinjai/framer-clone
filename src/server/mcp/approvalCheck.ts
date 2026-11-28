@@ -99,7 +99,9 @@ export async function checkApprover(
   try {
     const repository = deps.repository ?? getSiteRepository();
     const { version } = await repository.loadProjectWithVersion(approval.scope, approval.siteId);
-    if (version !== approval.version) return { status: 'changed', approval };
+    // A catalogue change is bound to its own fingerprint (the token), not to the site document's version: an edit of a
+    // page while the person decides does not touch what they approve. The site must still exist.
+    if (approval.action !== 'catalog' && version !== approval.version) return { status: 'changed', approval };
     if (merge) {
       // A closed branch throws BranchClosedError, a kind of SiteNotFoundError: changed, like a removed site.
       const branch = await repository.loadProjectWithVersion(approval.scope, approval.branchId as string);

@@ -126,7 +126,7 @@ function overflowsReserved(reserved: number, needed: number): boolean {
  * never escapes the module; the entrypoints translate it into the idempotent
  * success and any other error propagates unchanged.
  */
-class DuplicateRequestError extends Error {
+export class DuplicateRequestError extends Error {
   readonly requestId: string;
   constructor(requestId: string) {
     super(`duplicate request_id ${requestId} (concurrent idempotency)`);

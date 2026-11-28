@@ -2,8 +2,9 @@ import 'server-only';
 
 // src/server/catalogOps/writes.ts
 //
-// The catalogue writes for agents (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slice 3a): create a
-// product, change its fields and status, set its options (the variant matrix) and change one variant. Each one
+// The catalogue writes for agents (plan docs/plans/2026-11-27-agent-catalogue-tools.md, slices 3a and 3b): create a
+// product, change its fields and status, set its options (the variant matrix), change one variant, and move or set a
+// variant's stock through the stock ledger (decision 5). Each one
 // runs the checks of ./index.ts with `editSite` (a key acting as a workspace admin at most, so an owner or admin
 // key), then calls the repository function the editor's routes call, then writes one audit row (./audit.ts).
 //
@@ -37,7 +38,10 @@ import {
   type UpdateProductInput,
 } from '@/server/catalog/repository/products';
 import { setOptions, updateVariant, type VariantInput } from '@/server/catalog/repository/variants';
+import { adjustVariantStock, setVariantStockChange } from '@/server/catalog/repository/stock';
 import type { CatalogScope } from '@/server/catalog/scope';
+import { productSaleState } from '@/server/catalog/repository/saleState';
+import type { ProductGuard } from '@/server/catalog/repository/products';
 
 import { recordCatalogWrite, type CatalogAuditEntry } from './audit';
 import { CatalogOpsRefusal, productView, runOnSite, type AgentProduct, type CatalogOpsDeps, type CatalogOpsResult } from './index';
@@ -103,7 +107,7 @@ function fieldsOf<T extends object>(input: T): T {
 }
 
 /** The site gate of the file header: the product's main site must be the verified site. */
-async function productOfSite(scope: CatalogScope, productId: string, siteId: string): Promise<void> {
+export async function productOfSite(scope: CatalogScope, productId: string, siteId: string): Promise<void> {
   const placement = await productPlacement(scope, productId);
   if (!placement || placement.deleted) throw notFound('product', productId);
   if (placement.siteId === siteId) return;
@@ -118,13 +122,34 @@ async function productOfSite(scope: CatalogScope, productId: string, siteId: str
 }
 
 /** The audit row of a write that went through; a refusal writes none. */
-async function audited(
+/**
+ * The live shop gate's check under the product's row lock (src/server/catalogOps/liveGate.ts): the product's sale
+ * state must still be the one the gate read and the person was shown. None when the caller passed none.
+ */
+export function saleStateGuard(scope: CatalogScope, productId: string, expected: string | undefined): ProductGuard | undefined {
+  if (expected === undefined) return undefined;
+  return async (trx) => {
+    const now = await productSaleState(trx, scope, productId);
+    if (now.digest !== expected) {
+      throw new CatalogOpsRefusal(
+        'product_changed',
+        'the product changed (its status, prices or options) while this call was checked or approved; read it again and repeat the call',
+        { productId },
+      );
+    }
+  };
+}
+
+async function audited<T extends CatalogWriteValue & { wrote?: boolean }>(
   caller: SiteOpsCaller,
-  result: CatalogOpsResult<CatalogWriteValue>,
+  result: CatalogOpsResult<T>,
   entry: Omit<CatalogAuditEntry, 'siteId' | 'productId'>,
-): Promise<CatalogOpsResult<CatalogWriteValue>> {
-  if (result.ok) await recordCatalogWrite(caller, { ...entry, siteId: result.value.siteId, productId: result.value.product.id });
-  return result;
+): Promise<CatalogOpsResult<Omit<T, 'wrote'>>> {
+  if (!result.ok) return result;
+  const { wrote, ...value } = result.value;
+  // `wrote: false`: the call booked nothing (a stock replay, a count already in stock), so it leaves no row.
+  if (wrote !== false) await recordCatalogWrite(caller, { ...entry, siteId: value.siteId, productId: value.product.id });
+  return { ok: true, value };
 }
 
 /** An insert refused by a unique index: the primary key, or a handle or SKU another call took, as mapped or as the database sent it. */
@@ -202,13 +227,15 @@ export async function updateSiteProduct(
   caller: SiteOpsCaller,
   input: UpdateSiteProductInput,
   deps: CatalogOpsDeps = {},
+  /** The sale state the live shop gate read (./liveGate.ts), checked again under the product's row lock. */
+  expectedSaleState?: string,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const { siteId, productId, ...rest } = input;
   const fields = fieldsOf(rest);
   const result = await runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     checkProductUpdate(fields);
     await productOfSite(scope, productId, site);
-    return written(site, await updateProduct(scope, productId, fields));
+    return written(site, await updateProduct(scope, productId, fields, saleStateGuard(scope, productId, expectedSaleState)));
   });
   return audited(caller, result, { tool: 'update_product' });
 }
@@ -239,11 +266,15 @@ export async function setSiteProductOptions(
   caller: SiteOpsCaller,
   input: { siteId: string; productId: string; options: AgentOptionInput[] },
   deps: CatalogOpsDeps = {},
+  expectedSaleState?: string,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     await productOfSite(scope, input.productId, site);
     const current = await getProduct(scope, input.productId);
-    return written(site, await setOptions(scope, input.productId, withStoredIds(current.options, input.options)));
+    return written(
+      site,
+      await setOptions(scope, input.productId, withStoredIds(current.options, input.options), saleStateGuard(scope, input.productId, expectedSaleState)),
+    );
   });
   return audited(caller, result, { tool: 'set_product_options' });
 }
@@ -255,12 +286,54 @@ export async function updateSiteVariant(
   caller: SiteOpsCaller,
   input: { siteId: string; productId: string; variantId: string } & AgentVariantInput,
   deps: CatalogOpsDeps = {},
+  expectedSaleState?: string,
 ): Promise<CatalogOpsResult<CatalogWriteValue>> {
   const { siteId, productId, variantId, ...rest } = input;
   const fields: VariantInput = fieldsOf(rest);
   const result = await runOnSite(caller, siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
     await productOfSite(scope, productId, site);
-    return written(site, await updateVariant(scope, productId, variantId, fields));
+    return written(site, await updateVariant(scope, productId, variantId, fields, saleStateGuard(scope, productId, expectedSaleState)));
   });
   return audited(caller, result, { tool: 'update_variant', variantId });
+}
+
+// ---------- stock ----------
+
+/**
+ * The ledger request id of an agent's stock change (decision 5): the company, the actor and a hash of the caller's
+ * key. Request ids are unique per organisation (one schema holds several companies), so the company in it keeps one
+ * company's key from colliding with, or silently swallowing, another company's movement.
+ */
+export function stockRequestId(caller: SiteOpsCaller, idempotencyKey: string): string {
+  const hash = createHash('sha256').update(idempotencyKey).digest('hex');
+  return `agent:${caller.companyId}:${caller.actor.kind}-${caller.actor.id}:${hash}`;
+}
+
+/** Move a variant's stock by `delta` units, idempotently by the caller's key (a repeat books nothing again). */
+export async function adjustSiteStock(
+  caller: SiteOpsCaller,
+  input: { siteId: string; productId: string; variantId: string; delta: number; idempotencyKey: string },
+  deps: CatalogOpsDeps = {},
+): Promise<CatalogOpsResult<CatalogWriteValue & { replayed: boolean }>> {
+  const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
+    await productOfSite(scope, input.productId, site);
+    const moved = await adjustVariantStock(scope, input.productId, input.variantId, input.delta, stockRequestId(caller, input.idempotencyKey));
+    return { siteId: site, product: productView(moved.product), replayed: moved.replayed, wrote: !moved.replayed };
+  });
+  return audited(caller, result, { tool: 'adjust_stock', variantId: input.variantId });
+}
+
+/** Set a variant's available stock to `available` units (declarative: a repeat changes nothing). */
+export async function setSiteStock(
+  caller: SiteOpsCaller,
+  input: { siteId: string; productId: string; variantId: string; available: number },
+  deps: CatalogOpsDeps = {},
+): Promise<CatalogOpsResult<CatalogWriteValue>> {
+  const result = await runOnSite(caller, input.siteId, 'editSite', deps, async ({ scope, siteId: site }) => {
+    await productOfSite(scope, input.productId, site);
+    const set = await setVariantStockChange(scope, input.productId, input.variantId, input.available);
+    // A count already in stock books nothing, and so leaves no audit row.
+    return { siteId: site, product: productView(set.product), wrote: set.booked };
+  });
+  return audited(caller, result, { tool: 'set_stock', variantId: input.variantId });
 }

@@ -81,7 +81,7 @@ describe('the plugin names the tools the server has', () => {
     const section = README.split('## Tools')[1].split('\n## ')[0].split('### Branch tools')[0];
     const listed = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
     expect(listed).toEqual(BASE_TOOL_NAMES);
-    expect(listed).toHaveLength(20);
+    expect(listed).toHaveLength(22);
   });
 
   it('the README branch tool table lists exactly the tools a company with branches is offered on top, in the same order', () => {
@@ -172,11 +172,12 @@ describe('the plugin teaches the live canvas', () => {
 });
 
 describe('the plugin describes approvals as the server enforces them', () => {
-  it('exactly publish, rollback and merge_branch need the person, and every doc says the agent cannot approve', () => {
+  it('exactly publish, rollback, merge_branch and the live shop catalogue changes need the person, and every doc says the agent cannot approve', () => {
     const confirming = TOOLS.filter((t) => t.confirms).map((t) => t.name).sort();
-    expect(confirming).toEqual(['merge_branch', 'publish', 'rollback']);
+    expect(confirming).toEqual(['create_product', 'merge_branch', 'publish', 'rollback', 'set_product_options', 'update_product', 'update_variant']);
     expect(flat(README)).toContain('`publish` and `rollback` need the person\'s approval');
     expect(flat(README)).toContain('`merge_branch` needs the person\'s approval the same way');
+    expect(flat(README)).toContain('on a shop that takes real orders');
     for (const s of SKILLS) {
       expect(flat(skillText[s]), s).toMatch(/never (?:publish unasked|try)/i);
       expect(flat(skillText[s]), s).toMatch(/never open an approval link/i);

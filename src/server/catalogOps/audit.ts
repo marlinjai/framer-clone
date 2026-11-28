@@ -15,7 +15,7 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 import type { SiteOpsCaller } from '@/lib/siteOps/types';
 import { getPrismaClient } from '@/server/db';
 
-export type CatalogAuditTool = 'create_product' | 'update_product' | 'set_product_options' | 'update_variant';
+export type CatalogAuditTool = 'create_product' | 'update_product' | 'set_product_options' | 'update_variant' | 'adjust_stock' | 'set_stock';
 
 export interface CatalogAuditEntry {
   siteId: string;

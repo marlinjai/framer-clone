@@ -98,7 +98,7 @@ export default async function ConfirmAgentActionPage({ params }: Props) {
         <section role="alert" className="rounded-lg border p-10 text-center">
           <h1 className="text-xl font-semibold tracking-tight">Sign in again to approve</h1>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
-            An agent asks to publish or roll back a site, or to merge a branch. Approving needs a sign-in from the last 15 minutes. You are
+            An agent asks to publish or roll back a site, to merge a branch, or to change a shop that takes real orders. Approving needs a sign-in from the last 15 minutes. You are
             signed out once, sign in again, and come back to this page. Nothing has been approved.
           </p>
           <a href={freshSignInUrl(pageUrl)} className="mt-6 inline-flex h-9 items-center rounded-md border px-4 text-sm font-medium hover:bg-accent">
@@ -110,8 +110,20 @@ export default async function ConfirmAgentActionPage({ params }: Props) {
   }
 
   const view = approvalView(checked.approval);
-  const verb = view.action === 'publish' ? 'Publish' : view.action === 'merge' ? 'Merge the branch' : 'Serve an earlier version';
-  const declined = view.action === 'merge' ? 'Declined. Nothing will be merged from this request.' : 'Declined. Nothing will be published from this request.';
+  const verb =
+    view.action === 'publish'
+      ? 'Publish'
+      : view.action === 'merge'
+        ? 'Merge the branch'
+        : view.action === 'catalog'
+          ? 'Change the live shop'
+          : 'Serve an earlier version';
+  const declined =
+    view.action === 'merge'
+      ? 'Declined. Nothing will be merged from this request.'
+      : view.action === 'catalog'
+        ? 'Declined. Nothing in the shop will change from this request.'
+        : 'Declined. Nothing will be published from this request.';
   return (
     <main className="mx-auto w-full max-w-3xl px-6 py-12">
       <section className="rounded-lg border p-10">
