@@ -334,7 +334,12 @@ const PagesPanel = observer(() => {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-1 pb-1">
+      {/* The selected row's ring is painted 3px outside the row, and this scrolling list
+          clips what leaves it, so the list keeps 4px on every side. The top padding is
+          pulled back by the same margin (over the empty space above), so the rows do not
+          move; the scroll padding keeps the room where the browser scrolls a focused row
+          to an edge. */}
+      <div className="flex-1 overflow-y-auto px-1 pb-1 pt-1 -mt-1 scroll-py-1">
         {showNotice && noticePage && (
           <div
             ref={noticeRef}

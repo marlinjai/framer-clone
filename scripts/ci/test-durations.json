@@ -25,6 +25,7 @@
     "test/behaviour/headItems.spec.ts": 17089,
     "test/behaviour/headPanel.spec.ts": 41948,
     "test/behaviour/maps.spec.ts": 121549,
+    "test/behaviour/pagesSelectionRing.spec.ts": 50000,
     "test/behaviour/presets-menu.spec.ts": 41010,
     "test/behaviour/presets-structure.spec.ts": 22537,
     "test/behaviour/presets.spec.ts": 56502,
