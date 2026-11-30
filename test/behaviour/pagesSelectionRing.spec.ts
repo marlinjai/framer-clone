@@ -31,21 +31,31 @@ interface RowBox {
   rect: { x: number; y: number; width: number; height: number };
 }
 
+/**
+ * How far an element's outline reaches outside it, from the shadow the browser computed: each
+ * shadow is "color x y blur spread", and the ones without blur are the outline.
+ */
+function reachOfShadow(element: Element): number {
+  const shadows = getComputedStyle(element).boxShadow.split(/,(?![^(]*\))/);
+  return Math.max(
+    ...shadows.map((shadow) => {
+      const lengths = shadow.replace(/[a-z]+\([^)]*\)/g, '').match(/-?[\d.]+px/g)?.map(parseFloat) ?? [];
+      return lengths.length === 4 && lengths[2] === 0 ? lengths[3] : 0;
+    }),
+  );
+}
+
 /** The row's box against the list that clips it, and its ring as the browser computed it. */
-const measure = (page: Page, index: number): Promise<RowBox> =>
-  page.locator('[data-testid^="page-row-"]').nth(index).evaluate((row) => {
+async function measure(page: Page, index: number): Promise<RowBox> {
+  const locator = page.locator('[data-testid^="page-row-"]').nth(index);
+  const reach = await locator.evaluate(reachOfShadow);
+  const box = await locator.evaluate((row) => {
     const list = row.parentElement as HTMLElement;
     const r = row.getBoundingClientRect();
     const l = list.getBoundingClientRect();
     // The clip is the list's padding box, less its scrollbar.
     const top = l.top + list.clientTop;
     const left = l.left + list.clientLeft;
-    // Each shadow is "color x y blur spread". The ones without blur are the outline.
-    const shadows = getComputedStyle(row).boxShadow.split(/,(?![^(]*\))/);
-    const spreads = shadows.map((shadow) => {
-      const lengths = shadow.replace(/[a-z]+\([^)]*\)/g, '').match(/-?[\d.]+px/g)?.map(parseFloat) ?? [];
-      return lengths.length === 4 && lengths[2] === 0 ? lengths[3] : 0;
-    });
     return {
       room: {
         top: r.top - top,
@@ -53,10 +63,11 @@ const measure = (page: Page, index: number): Promise<RowBox> =>
         bottom: top + list.clientHeight - r.bottom,
         left: r.left - left,
       },
-      reach: Math.max(...spreads),
       rect: { x: r.x, y: r.y, width: r.width, height: r.height },
     };
   });
+  return { ...box, reach };
+}
 
 function expectWhole(box: RowBox, what: string) {
   for (const [side, room] of Object.entries(box.room)) {
@@ -128,7 +139,10 @@ describe.each(ENGINES)('the Pages selection outline in %s', (name, engine) => {
 
   // With three pages or fewer there is no search box and the list sits under the header.
   it.each([[3, 'dark'], [14, 'dark'], [14, 'light']] as const)('is whole on the first row at the top of a list of at least %i pages, %s', async (count, scheme) => {
-    const { page, crashes } = await mount(count, scheme);
+    const { page, crashes, rows } = await mount(count, scheme);
+    // Both layouts above the list are really asked: with the search box, and without it.
+    if (count === 3) expect(await rows.count()).toBe(3);
+    expect(await page.getByPlaceholder('Search pages...').count()).toBe(count > 3 ? 1 : 0);
     await select(page, 0);
     const box = await measure(page, 0);
     expect(box.reach).toBeGreaterThanOrEqual(3);
@@ -161,32 +175,40 @@ describe.each(ENGINES)('the Pages selection outline in %s', (name, engine) => {
     expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
     await select(page, 0);
 
-    /** Moves the focus with the browser's own scrolling, one row button at a time. */
-    async function walkTo(index: number, key: 'Tab' | 'Shift+Tab') {
+    // WebKit on a Mac moves the focus between buttons with Tab only with Alt held, as Safari does.
+    const held = name === 'webkit' && process.platform === 'darwin' ? 'Alt+' : '';
+    /** Moves the focus with real keys and the browser's own scrolling, to one row's button. */
+    async function go(index: number, key: 'Tab' | 'Shift+Tab') {
       const target = rows.nth(index).locator('button').first();
       for (let presses = 0; presses < 8; presses += 1) {
-        await page.keyboard.press(key);
+        await page.keyboard.press(`${held}${key}`);
         if (await target.evaluate((el) => el === document.activeElement)) return;
       }
       throw new Error(`${key} did not reach row ${index}`);
     }
 
-    // WebKit moves the focus between buttons with Tab only with Alt held, as Safari does, so there
-    // the walk is made with focus(), which scrolls by the same rule.
-    const go = async (index: number, key: 'Tab' | 'Shift+Tab') => {
-      if (name === 'webkit') await rows.nth(index).locator('button').first().focus();
-      else await walkTo(index, key);
-    };
+    /** The keyboard's own ring on arrival, then the selection ring once Enter chooses the row. */
+    async function expectBothRings(index: number, what: string) {
+      const button = rows.nth(index).locator('button').first();
+      const focusReach = await button.evaluate(reachOfShadow);
+      expect(focusReach, `${what}: a focus ring to measure`).toBeGreaterThanOrEqual(2);
+      const focused = await measure(page, index);
+      expectWhole({ ...focused, reach: focusReach }, `${what}, focused`);
+      await page.keyboard.press('Enter');
+      await expect.poll(() => button.getAttribute('aria-current')).toBe('page');
+      await expect.poll(async () => (await measure(page, index)).reach).toBeGreaterThanOrEqual(3);
+      expectWhole(await measure(page, index), `${what}, selected`);
+    }
 
     await rows.first().locator('button').first().focus();
     for (let index = 1; index < count; index += 1) {
       await go(index, 'Tab');
-      expectWhole(await measure(page, index), `row ${index} on the way down`);
+      await expectBothRings(index, `row ${index} on the way down`);
     }
     expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
     for (let index = count - 2; index >= 0; index -= 1) {
       await go(index, 'Shift+Tab');
-      expectWhole(await measure(page, index), `row ${index} on the way up`);
+      await expectBothRings(index, `row ${index} on the way up`);
     }
   }, 120_000);
 
