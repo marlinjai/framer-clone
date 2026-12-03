@@ -85,7 +85,10 @@ const FORM_FIELD_PROPS = [
 const CATEGORY_PROPS: Partial<Record<ComponentCategory, readonly string[]>> = {
   link: ['href'],
   image: ['src', 'alt'],
-  video: ['src', 'poster', 'controls', 'loop', 'autoPlay', 'muted', 'playsInline', 'aria-label'],
+  // Only what the Video section has a control of its own for. `src` and `poster` stay in Custom too (an address
+  // typed by hand, beside the upload), and so do `muted` and `playsInline`, which the section sets only together
+  // with `autoPlay`.
+  video: ['controls', 'loop', 'autoPlay', 'aria-label'],
   form: ['formName', 'successBehavior', 'successMessage', 'redirectPageId', 'notifyEmail'],
   formField: FORM_FIELD_PROPS,
   formSubmit: ['loadingLabel'],
