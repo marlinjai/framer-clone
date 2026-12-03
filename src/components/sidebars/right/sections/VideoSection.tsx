@@ -8,8 +8,8 @@
 // stays possible in the Custom section.
 //
 // Playing by itself sets `autoPlay`, `muted` and `playsInline` together: browsers start a video on
-// their own only when it is muted, and a phone only inline. Its controls stay on while it does (the
-// Controls switch is locked), and turning it off leaves them on, so a visitor can always start and stop it.
+// their own only when it is muted, and a phone only inline. Its controls cannot be turned off while it does
+// (one that came without them, from the page generator or an agent, is flagged), and turning it off leaves them on.
 
 import React, { useRef, useState } from 'react';
 import { observer } from 'mobx-react-lite';
@@ -192,15 +192,22 @@ export const VideoSection = observer(({ component }: VideoSectionProps) => {
       <StoredFileSetting kind="poster" projectId={projectId} demo={demo} value={str(props.poster)} onChange={(poster) => set({ poster })} />
       <PropertyRow label="Controls">
         <PropertySwitch
-          checked={props.controls === true || autoPlays}
+          checked={props.controls === true}
           aria-label="Show the play and pause controls"
-          // A video that plays by itself keeps its controls, so a visitor can always stop it (WCAG 2.2.2).
-          aria-disabled={autoPlays}
+          // A video that plays by itself keeps its controls, so a visitor can always stop it (WCAG 2.2.2): they can be
+          // turned on, never off, while it does.
+          aria-disabled={autoPlays && props.controls === true}
           onCheckedChange={(on) => {
-            if (!autoPlays) set({ controls: on ? true : undefined });
+            if (autoPlays && !on) return;
+            set({ controls: on ? true : undefined });
           }}
         />
       </PropertyRow>
+      {autoPlays && props.controls !== true ? (
+        <p role="alert" className={ERROR}>
+          This video plays by itself but has no controls, so a visitor cannot stop it. Turn Controls on.
+        </p>
+      ) : null}
       <PropertyRow label="Loop">
         <PropertySwitch checked={props.loop === true} aria-label="Start again at the end" onCheckedChange={(on) => set({ loop: on ? true : undefined })} />
       </PropertyRow>

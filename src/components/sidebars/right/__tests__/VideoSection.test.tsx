@@ -118,6 +118,19 @@ describe('the Video section', () => {
     expect(props(video).controls).toBeUndefined();
   });
 
+  it('flags a video that plays by itself without controls, and lets them be turned on', () => {
+    const { video } = setup();
+    // As the page generator or an agent may write it.
+    video.setProps({ autoPlay: true, muted: true, controls: undefined });
+    render(<VideoSection component={video} />);
+    const controls = screen.getByRole('switch', { name: 'Show the play and pause controls' });
+    expect(controls.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('alert').textContent).toContain('cannot stop it');
+    fireEvent.click(controls);
+    expect(props(video).controls).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it("sets the name a screen reader announces, and removes it when emptied", () => {
     const { video } = setup();
     render(<VideoSection component={video} />);

@@ -60,19 +60,29 @@ export async function readSiteFileForServing(
   const kept = s.bodies.get(key);
   if (kept) {
     const type = await readers.readType(siteId, sha256);
+    // Another request may have evicted or replaced the entry while this one waited: touch the map (and its count)
+    // only when it still holds this copy, so the count never drifts from what the map holds.
+    const stillKept = s.bodies.get(key) === kept;
     if (type !== 'video/mp4') {
-      s.bodies.delete(key);
-      s.size -= kept.byteLength;
+      if (stillKept && s.bodies.delete(key)) s.size -= kept.byteLength;
       return type ? readers.readFile(siteId, sha256) : null;
     }
-    // Most recently used: last in the map's order.
-    s.bodies.delete(key);
-    s.bodies.set(key, kept);
+    if (stillKept) {
+      // Most recently used: last in the map's order.
+      s.bodies.delete(key);
+      s.bodies.set(key, kept);
+    }
     return { contentType: type, bytes: kept };
   }
   const file = await readers.readFile(siteId, sha256);
   if (file?.contentType === 'video/mp4') remember(key, file.bytes, limit);
   return file;
+}
+
+/** What is kept now (tests). */
+export function __siteFileCacheSizeForTests(): { entries: number; bytes: number; counted: number } {
+  const s = state();
+  return { entries: s.bodies.size, bytes: [...s.bodies.values()].reduce((sum, b) => sum + b.byteLength, 0), counted: s.size };
 }
 
 /** Forget every kept copy (tests). */

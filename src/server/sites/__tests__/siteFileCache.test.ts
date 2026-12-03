@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 vi.mock('../siteImages', () => ({ readSiteImage: vi.fn(), readSiteImageType: vi.fn() }));
 
-import { __clearSiteFileCacheForTests, readSiteFileForServing } from '../siteFileCache';
+import { __clearSiteFileCacheForTests, __siteFileCacheSizeForTests, readSiteFileForServing } from '../siteFileCache';
 
 const video = (n: number) => ({ contentType: 'video/mp4' as const, bytes: new Uint8Array(n).fill(n % 256) });
 
@@ -55,5 +55,29 @@ describe('readSiteFileForServing', () => {
     expect(r.readFile).not.toHaveBeenCalled();
     await readSiteFileForServing('s', 'b', r, 100);
     expect(r.readFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps its count true when requests overlap with an eviction or a delete', async () => {
+    const files: Record<string, ReturnType<typeof video>> = { a: video(40), b: video(40), c: video(40) };
+    const r = readers(files);
+    let release: () => void = () => {};
+    await readSiteFileForServing('s', 'a', r, 100);
+    // a's existence check waits while b and c are read, which evicts a.
+    r.readType.mockImplementationOnce(async () => { await new Promise<void>((done) => { release = done; }); return 'video/mp4'; });
+    const slow = readSiteFileForServing('s', 'a', r, 100);
+    await readSiteFileForServing('s', 'b', r, 100);
+    await readSiteFileForServing('s', 'c', r, 100);
+    release();
+    expect((await slow)?.bytes.byteLength).toBe(40);
+    const after = __siteFileCacheSizeForTests();
+    expect(after.counted).toBe(after.bytes);
+    expect(after.bytes).toBeLessThanOrEqual(100);
+
+    // Two requests for a video deleted meanwhile subtract its size once.
+    __clearSiteFileCacheForTests();
+    await readSiteFileForServing('s', 'a', r, 100);
+    delete files.a;
+    await Promise.all([readSiteFileForServing('s', 'a', r, 100), readSiteFileForServing('s', 'a', r, 100)]);
+    expect(__siteFileCacheSizeForTests()).toEqual({ entries: 0, bytes: 0, counted: 0 });
   });
 });
