@@ -29,6 +29,7 @@ import InlineFormatBar from './InlineFormatBar';
 import LegalTemplateNotice from './site/LegalTemplateNotice';
 import { resolveAction } from '@/lib/keyBindings';
 import { installSaveShortcut } from '@/lib/projects/saveShortcut';
+import { seedDemoProject } from '@/lib/projects/demoProject';
 import { bindSpacePan, isActivatableControl } from '@/lib/canvas/spacePan';
 import { pageContentOf } from '@/lib/canvas/interactShim';
 import { deleteSelection, routeFxLayerShortcut } from '@/lib/canvas/deleteSelection';
@@ -135,12 +136,11 @@ export default function EditorApp({ projectSnapshot, projectVersion }: EditorApp
       } else if (!restoreStashedDemo(rootStore, requestedPageId)) {
         // Nothing to come back to (the stash covers a trip through sign-in or
         // the company chooser): seed the demo project.
-        projectStore.createProject('Framer Clone Demo', 'Sample project with component tree');
-        const demo = projectStore.findProjectByTitle('Framer Clone Demo');
+        const demo = seedDemoProject(projectStore);
         editorUI.setCurrentProject(demo);
-        editorUI.setCurrentPage(demo?.findPageBySlug(''));
+        editorUI.setCurrentPage(demo.findPageBySlug(''));
         // It exists only in this browser: the top bar offers "Keep as project".
-        if (demo) editorUI.markUnsavedDemo(demo.id);
+        editorUI.markUnsavedDemo(demo.id);
       }
       // Undo history belongs to one project: a different one (or a seeded
       // demo, whose creation is not something to undo) starts it afresh.
