@@ -122,7 +122,7 @@ const ProjectStore = types.model('ProjectStore', {
         fontFamily: 'system-ui, sans-serif',
         color: 'white',
       },
-      children: 'This is the main content area. Click on components to select them across viewports!'
+      children: 'Select any element to change it on desktop, tablet and phone. Everything here stays in this browser until you keep it as a project.'
     });
 
 
@@ -178,7 +178,7 @@ const ProjectStore = types.model('ProjectStore', {
       uuidv4(),
       'div',
       {
-        children: 'Welcome to Framer Clone!\nDrag elements around the canvas.',
+        children: 'Welcome to Lumitra Sites.\nDrag elements around the canvas.',
         style: {
           width: '300px',
           height: '100px',
@@ -235,6 +235,7 @@ const ProjectStore = types.model('ProjectStore', {
         }
       }
     });
+    return self.projects.get(projectId)!;
   },
   
   // Ingest a server-loaded project snapshot into the collection (MT-08).
