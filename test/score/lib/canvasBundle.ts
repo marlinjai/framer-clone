@@ -129,7 +129,9 @@ export async function openEditor(
   // The frames open under the left sidebar, as they do at this window size. A person
   // pans them out of it first, and so does a contract that clicks. A phone has no
   // sidebar beside the canvas, and mobile WebKit has no wheel.
-  await page.locator('[data-ground]').first().waitFor({ state: 'attached' });
+  // The editor's first mount is a page load, not a contract: under a busy CI runner it took over the page's 1.5 s
+  // default once (main after #565, run 47063451455; the rerun passed), so this one wait has its own limit.
+  await page.locator('[data-ground]').first().waitFor({ state: 'attached', timeout: 15_000 });
   if (!contextOptions.isMobile) {
     await page.mouse.move(1200, 500);
     await page.mouse.wheel(-280, 0);
