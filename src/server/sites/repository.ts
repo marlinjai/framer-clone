@@ -69,7 +69,7 @@ import { BOX_LIMITS, canonicalDeclarationJson, customCodeHash, parseDeclaration,
 import { isDatabaseConflict } from './dbConflict';
 import { validateBranchName } from '@/lib/sites/branches';
 import { clearExpiredKeptCopies, forgetBranchContent, freeOpenName } from './branches/repository';
-import { namedSiteImages } from '@/lib/site/siteImages';
+import { namedSiteImages, parseSiteFilePath } from '@/lib/site/siteImages';
 import { elementSiteFilePaths } from '@/lib/site/elementSiteFiles';
 import { fxSiteImagePaths } from '@/lib/fxScene/fxScene';
 import { normalizeSiteSettings } from '@/lib/site/siteSettings';
@@ -194,7 +194,12 @@ function carriesCustomCodeProposal(texts: readonly string[]): boolean {
 
 /** The uploaded files a save names: in the settings, as a page's sharing image, in an FX scene, or as an element's video or poster, on a page or in a component. */
 function namedImagesOf(persisted: PersistedSite): ReturnType<typeof namedSiteImages> {
-  return namedSiteImages(persisted.siteSettings, [
+  return namedSiteImages(persisted.siteSettings, namedPageFiles(persisted));
+}
+
+/** The values pages and components name as stored files (namedImagesOf's sources besides the settings). */
+function namedPageFiles(persisted: PersistedSite): unknown[] {
+  return [
     ...persisted.pages.map((p) => (p.snapshot as { metadata?: { ogImage?: unknown } }).metadata?.ogImage),
     ...persisted.pages.flatMap((p) => fxSiteImagePaths(p.snapshot)),
     // Reusable component definitions hold nodes too. A save that sends none
@@ -203,7 +208,7 @@ function namedImagesOf(persisted: PersistedSite): ReturnType<typeof namedSiteIma
     // A video and its poster, named by an element (src/lib/site/elementSiteFiles.ts).
     ...persisted.pages.flatMap((p) => elementSiteFilePaths(p.snapshot)),
     ...elementSiteFilePaths(persisted.components),
-  ]);
+  ];
 }
 
 /**
@@ -960,11 +965,17 @@ export class SiteRepository {
       // as for main.
       const stored = await tx.siteImage.findMany({
         where: { siteId: existing?.branchOfSiteId ?? persisted.siteId, sha256: { in: [...named.keys()] } },
-        select: { sha256: true },
+        select: { sha256: true, contentType: true },
       });
-      const have = new Set(stored.map((s) => s.sha256));
-      const missing = [...named].find(([sha256]) => !have.has(sha256));
-      if (missing) throw new SiteImageMissingError(missing[1]);
+      const typeOf = new Map(stored.map((s) => [s.sha256, s.contentType]));
+      // Every path, also two naming one hash: the path's extension must be the stored type, or the site's hosts
+      // answer it with 404 (a video's hash under `.png` is no picture, plan docs/plans/2026-12-03-site-video-files.md).
+      const paths = [persisted.siteSettings?.faviconUrl, persisted.siteSettings?.ogImageUrl, ...namedPageFiles(persisted)];
+      const missing = paths.find((path) => {
+        const parsed = typeof path === 'string' ? parseSiteFilePath(path) : null;
+        return parsed !== null && typeOf.get(parsed.sha256) !== parsed.contentType;
+      });
+      if (typeof missing === 'string') throw new SiteImageMissingError(missing);
     }
 
     // A site published before revisions existed is served from these very rows

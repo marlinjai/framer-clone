@@ -106,9 +106,16 @@ describe('the Video section', () => {
     render(<VideoSection component={video} />);
     fireEvent.click(screen.getByRole('switch', { name: 'Play by itself, without sound' }));
     expect(props(video)).toMatchObject({ autoPlay: true, muted: true, playsInline: true, controls: true });
+    // While it plays by itself, the controls cannot be turned off.
+    const controls = screen.getByRole('switch', { name: 'Show the play and pause controls' });
+    expect(controls.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(controls);
+    expect(props(video).controls).toBe(true);
     fireEvent.click(screen.getByRole('switch', { name: 'Play by itself, without sound' }));
     expect(props(video).autoPlay).toBeUndefined();
     expect(props(video).controls).toBe(true);
+    fireEvent.click(controls);
+    expect(props(video).controls).toBeUndefined();
   });
 
   it("sets the name a screen reader announces, and removes it when emptied", () => {

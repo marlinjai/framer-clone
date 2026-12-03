@@ -28,11 +28,11 @@ import {
   SiteImageError,
   deleteSiteImage,
   matchesEtag,
-  readSiteImage,
   readSiteImageType,
   siteImageHeaders,
 } from '@/server/sites/siteImages';
 import { siteFileResponse } from '@/server/sites/siteFileResponse';
+import { readSiteFileForServing } from '@/server/sites/siteFileCache';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -54,7 +54,8 @@ async function handleGET(req: Request, { params }: Ctx): Promise<Response> {
     if (!type) return notFound();
     return new Response(null, { status: 304, headers: siteImageHeaders(sha256, type, 'private') });
   }
-  const image = await readSiteImage(auth.project.id, sha256);
+  // A video from the process's kept copy after the first read (src/server/sites/siteFileCache.ts).
+  const image = await readSiteFileForServing(auth.project.id, sha256);
   if (!image) return notFound();
   return siteFileResponse(req, image.bytes, siteImageHeaders(sha256, image.contentType, 'private'));
 }

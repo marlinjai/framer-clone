@@ -68,6 +68,13 @@ describe('checkSiteImage for kind video', () => {
     if (!big.ok) expect(big.problem.message).toContain('4.0 MB');
   });
 
+  it('refuses a video over 8000 pixels with the way forward (the database holds no more)', () => {
+    const huge = checkSiteImage(mp4({ width: 8192, height: 4320 }), 'video');
+    expect(huge.ok).toBe(false);
+    if (!huge.ok) expect(huge.problem).toMatchObject({ code: 'image_invalid', status: 422 });
+    if (!huge.ok) expect(huge.problem.message).toContain('4K');
+  });
+
   it('refuses a video for every picture kind', () => {
     for (const kind of ['favicon', 'sharing', 'scene', 'poster'] as const) {
       const result = checkSiteImage(mp4(), kind);

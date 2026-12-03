@@ -3,9 +3,10 @@
 // What an uploaded video is, read from its bytes (plan docs/plans/2026-12-03-site-video-files.md).
 // PURE. Only MP4 is accepted: the one container every browser plays in a <video> element. The
 // check walks the file's top-level boxes (ISO base media file format) and the movie box's tracks:
-//   - `ftyp` first, with an MP4 family brand (isom, iso2 to iso9, mp41, mp42, avc1, M4V, dash);
+//   - `ftyp` first, with an MP4 family brand (isom, iso2 to iso9, mp41, mp42, avc1, M4V, M4VP, MSNV, dash);
+//     QuickTime (`qt  `) is refused: not every browser plays it;
 //   - a movie box (`moov`) with a video track (`hdlr` of type `vide`) whose track header (`tkhd`)
-//     gives the picture size;
+//     gives the picture size (or, when it says 0, the track's first sample entry);
 //   - whether the movie box comes before the media data (`mdat`), so playback can start before the
 //     whole file has arrived ("fast start"), and whether the video is H.264 (`avc1`/`avc3`), which
 //     every browser decodes. Both only warn: the file still plays.
@@ -22,7 +23,9 @@ export interface VideoFacts {
   h264: boolean;
 }
 
-const BRANDS = /^(?:isom|iso[2-9]|mp41|mp42|avc1|M4V |dash)$/;
+const BRANDS = /^(?:isom|iso[2-9]|mp41|mp42|avc1|M4V |M4VP|MSNV|dash)$/;
+/** Bytes after the last top-level box that are too few to be a box: some encoders pad the end, and a player ignores them. */
+const TRAILING_SLACK = 8;
 
 interface Box {
   type: string;
@@ -39,8 +42,11 @@ function u32(bytes: Uint8Array, at: number): number {
   return ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3];
 }
 
-/** The boxes between `from` and `to`, or null when a size runs past the end (a damaged or cut file). */
-function boxes(bytes: Uint8Array, from: number, to: number): Box[] | null {
+/**
+ * The boxes between `from` and `to`, or null when a size runs past the end (a damaged or cut file). `slack` bytes
+ * left at the end, too few to be a box, are ignored (the top level only).
+ */
+function boxes(bytes: Uint8Array, from: number, to: number, slack = 0): Box[] | null {
   const found: Box[] = [];
   let at = from;
   while (at + 8 <= to) {
@@ -60,13 +66,13 @@ function boxes(bytes: Uint8Array, from: number, to: number): Box[] | null {
     found.push({ type, start: at + header, end: at + size });
     at += size;
   }
-  return at === to ? found : null;
+  return at === to || (slack > 0 && to - at < slack) ? found : null;
 }
 
 /** The facts of an MP4 file, or null when the bytes are not one this check can read. */
 export function readMp4(bytes: Uint8Array): VideoFacts | null {
   if (bytes.byteLength < 16 || fourCC(bytes, 4) !== 'ftyp') return null;
-  const top = boxes(bytes, 0, bytes.byteLength);
+  const top = boxes(bytes, 0, bytes.byteLength, TRAILING_SLACK);
   if (!top || top[0]?.type !== 'ftyp') return null;
   const ftyp = top[0];
   const brands = [ftyp.start];
@@ -93,27 +99,34 @@ export function readMp4(bytes: Uint8Array): VideoFacts | null {
     // tkhd: the width and height are 16.16 fixed point after 76 (version 0) or 88 (version 1) bytes.
     const offset = bytes[tkhd.start] === 1 ? 88 : 76;
     if (tkhd.end - tkhd.start < offset + 8) return null;
-    const width = Math.round(u32(bytes, tkhd.start + offset) / 65536);
-    const height = Math.round(u32(bytes, tkhd.start + offset + 4) / 65536);
+    const entry = sampleEntryOf(bytes, media);
+    let width = Math.round(u32(bytes, tkhd.start + offset) / 65536);
+    let height = Math.round(u32(bytes, tkhd.start + offset + 4) / 65536);
+    // Some encoders leave the track header's size at 0; the picture's own size is in its sample entry.
+    if ((width < 1 || height < 1) && entry) ({ width, height } = entry);
     if (width < 1 || height < 1) return null;
-    return { width, height, fastStart: mdatIndex < 0 || moovIndex < mdatIndex, h264: sampleEntryOf(bytes, media) };
+    return { width, height, fastStart: mdatIndex < 0 || moovIndex < mdatIndex, h264: entry?.h264 ?? false };
   }
   return null;
 }
 
-/** True when the track's first sample entry (`stsd`) is H.264. */
-function sampleEntryOf(bytes: Uint8Array, media: Box[]): boolean {
+/** The track's first sample entry (`stsd`): whether it is H.264, and the picture size it states, or null. */
+function sampleEntryOf(bytes: Uint8Array, media: Box[]): { h264: boolean; width: number; height: number } | null {
   let level: Box[] | null = media;
   for (const name of ['minf', 'stbl']) {
     const box: Box | undefined = level?.find((b) => b.type === name);
-    if (!box) return false;
+    if (!box) return null;
     level = boxes(bytes, box.start, box.end);
   }
   const stsd = level?.find((b) => b.type === 'stsd');
-  // stsd: version and flags (4), entry count (4), then the first entry: size (4), format (4).
-  if (!stsd || stsd.end - stsd.start < 16) return false;
+  // stsd: version and flags (4), entry count (4), then the first entry: size (4), format (4), and as a visual
+  // sample entry: reserved (6), data reference index (2), pre-defined and reserved (16), width (2), height (2).
+  if (!stsd || stsd.end - stsd.start < 16) return null;
   const format = fourCC(bytes, stsd.start + 12);
-  return format === 'avc1' || format === 'avc3';
+  const h264 = format === 'avc1' || format === 'avc3';
+  const at = stsd.start + 16 + 24;
+  if (at + 4 > stsd.end) return { h264, width: 0, height: 0 };
+  return { h264, width: (bytes[at] << 8) + bytes[at + 1], height: (bytes[at + 2] << 8) + bytes[at + 3] };
 }
 
 /** True when the bytes start like an MP4 file (an `ftyp` box), whatever else they hold. */

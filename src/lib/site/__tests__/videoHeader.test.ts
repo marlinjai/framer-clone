@@ -21,14 +21,23 @@ describe('readMp4', () => {
     expect(readMp4(mp4({ largeMdat: true }))).toMatchObject({ width: 1280, height: 720 });
   });
 
-  it('accepts the MP4 family brands and refuses others', () => {
-    for (const brand of ['isom', 'iso6', 'mp42', 'avc1', 'M4V ', 'dash']) expect(readMp4(mp4({ brand }))).not.toBeNull();
+  it('accepts the MP4 family brands and refuses others, QuickTime among them', () => {
+    for (const brand of ['isom', 'iso6', 'mp42', 'avc1', 'M4V ', 'M4VP', 'MSNV', 'dash']) expect(readMp4(mp4({ brand }))).not.toBeNull();
     expect(readMp4(mp4({ brand: 'qt  ' }))).toBeNull();
+  });
+
+  it('reads the size from the sample entry when the track header says 0', () => {
+    expect(readMp4(mp4({ width: 0, height: 0, entrySize: [640, 360] }))).toMatchObject({ width: 640, height: 360 });
+  });
+
+  it('ignores a few padding bytes after the last box, never a cut box', () => {
+    expect(readMp4(mp4({ trailing: 4 }))).toMatchObject({ width: 1280 });
+    expect(readMp4(mp4({ trailing: 12 }))).toBeNull();
   });
 
   it('refuses a file with sound only, a picture of no size, a cut file and what is no MP4', () => {
     expect(readMp4(mp4({ handler: 'soun' }))).toBeNull();
-    expect(readMp4(mp4({ width: 0 }))).toBeNull();
+    expect(readMp4(mp4({ width: 0, entrySize: [0, 0] }))).toBeNull();
     const whole = mp4();
     expect(readMp4(whole.subarray(0, whole.byteLength - 10))).toBeNull();
     expect(readMp4(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull();

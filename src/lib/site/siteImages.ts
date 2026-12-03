@@ -270,6 +270,9 @@ function checkSiteVideo(bytes: Uint8Array): SiteImageCheck {
       ? refuse('image_invalid', 'This file cannot be read as an MP4 video with a picture track; it may be damaged, or hold sound only. Export it again as an MP4 (H.264) and upload it.')
       : refuse('unsupported_image_type', 'A video must be an MP4 file. Export it as an MP4 with H.264, which every browser plays, and upload it again.');
   }
+  if (facts.width > MAX_SITE_IMAGE_PX || facts.height > MAX_SITE_IMAGE_PX) {
+    return refuse('image_invalid', `This video is ${facts.width} by ${facts.height} pixels; a video may have at most ${MAX_SITE_IMAGE_PX} pixels on each side. Export it at 4K (3840 by 2160) or smaller and upload it again.`);
+  }
   return { ok: true, contentType: 'video/mp4', width: facts.width, height: facts.height };
 }
 

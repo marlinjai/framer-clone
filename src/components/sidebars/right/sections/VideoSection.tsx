@@ -8,8 +8,8 @@
 // stays possible in the Custom section.
 //
 // Playing by itself sets `autoPlay`, `muted` and `playsInline` together: browsers start a video on
-// their own only when it is muted, and a phone only inline. Turning it off leaves the controls on, so
-// a visitor can always start and stop the video.
+// their own only when it is muted, and a phone only inline. Its controls stay on while it does (the
+// Controls switch is locked), and turning it off leaves them on, so a visitor can always start and stop it.
 
 import React, { useRef, useState } from 'react';
 import { observer } from 'mobx-react-lite';
@@ -192,9 +192,13 @@ export const VideoSection = observer(({ component }: VideoSectionProps) => {
       <StoredFileSetting kind="poster" projectId={projectId} demo={demo} value={str(props.poster)} onChange={(poster) => set({ poster })} />
       <PropertyRow label="Controls">
         <PropertySwitch
-          checked={props.controls === true}
+          checked={props.controls === true || autoPlays}
           aria-label="Show the play and pause controls"
-          onCheckedChange={(on) => set({ controls: on ? true : undefined })}
+          // A video that plays by itself keeps its controls, so a visitor can always stop it (WCAG 2.2.2).
+          aria-disabled={autoPlays}
+          onCheckedChange={(on) => {
+            if (!autoPlays) set({ controls: on ? true : undefined });
+          }}
         />
       </PropertyRow>
       <PropertyRow label="Loop">
@@ -213,8 +217,8 @@ export const VideoSection = observer(({ component }: VideoSectionProps) => {
       </PropertyRow>
       {autoPlays ? (
         <p className={HINT}>
-          It plays without sound as soon as the page shows it, also for visitors who asked their device for less motion,
-          so keep it short and calm, and keep the controls on.
+          It plays without sound as soon as the page shows it, for every visitor, including those who asked their device
+          for less motion, so keep it short and calm. Its controls stay on while it plays by itself.
         </p>
       ) : null}
       <PropertyRow label="Name">

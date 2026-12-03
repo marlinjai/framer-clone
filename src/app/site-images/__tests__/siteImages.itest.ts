@@ -750,6 +750,52 @@ describe('a video stored with the site (plan docs/plans/2026-12-03-site-video-fi
     const declared = await upload(siteA.id, big, 'video', { 'content-type': 'video/mp4', 'content-length': String(big.byteLength) });
     expect(declared.status).toBe(413);
     expect((await declared.json()).error.message).toContain('a video may have at most 4.0 MB');
+
+    // No declared length: the bounded stream stops it.
+    const streamedBody = new Uint8Array(MAX_SITE_VIDEO_BYTES + 1);
+    streamedBody.set(mp4());
+    const streamed = await upload(siteA.id, streamedBody, 'video', { 'content-type': 'video/mp4' });
+    expect(streamed.status).toBe(413);
+  });
+
+  it('refuses a picture path naming a stored video, and a video path naming a stored picture', async () => {
+    sessionMock.mockResolvedValue(memberOf(siteA));
+    const repo = latestVersionRepository();
+    const film = mp4({ mediaBytes: 6100 });
+    await upload(siteA.id, film, 'video', { 'content-type': 'video/mp4' });
+    const still = png(64, 36, [4, 5, 6]);
+    await upload(siteA.id, still, 'poster');
+    for (const attempt of [
+      () => repo.saveProject(siteA.scope, project(siteA.id, { faviconUrl: `/site-images/${sha(film)}.png` }), { mustExist: true }),
+      () => repo.saveProject(siteA.scope, project(siteA.id, {}, '', { homeChildren: [videoNode(`/site-images/${sha(still)}.mp4`)] }), { mustExist: true }),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({ code: 'site_image_missing', status: 422 });
+    }
+  });
+
+  it('is checked and kept in use when only a component definition names it', async () => {
+    sessionMock.mockResolvedValue(memberOf(siteA));
+    const repo = latestVersionRepository();
+    const definition = (src: string) => ({
+      id: 'filmstrip',
+      name: 'Filmstrip',
+      page: {
+        id: 'filmstrip-page',
+        slug: '',
+        metadata: { title: 'Filmstrip' },
+        appComponentTree: { id: 'f-root', type: 'section', componentType: 'host', props: {}, children: [{ ...videoNode(src), parentId: 'f-root' }] },
+        canvasNodes: {},
+      },
+    });
+    await expect(
+      repo.saveProject(siteA.scope, project(siteA.id, {}, '', { components: { filmstrip: definition(`/site-images/${'8'.repeat(64)}.mp4`) } }), { mustExist: true }),
+    ).rejects.toMatchObject({ code: 'site_image_missing' });
+    const film = mp4({ mediaBytes: 6200 });
+    const filmPath = (await (await upload(siteA.id, film, 'video', { 'content-type': 'video/mp4' })).json()).path as string;
+    await repo.saveProject(siteA.scope, project(siteA.id, {}, '', { components: { filmstrip: definition(filmPath) } }), { mustExist: true });
+    expect((await remove(siteA.id, sha(film))).status).toBe(409);
+    await repo.saveProject(siteA.scope, project(siteA.id, {}, '', { components: {} }), { mustExist: true });
+    expect((await remove(siteA.id, sha(film))).status).toBe(204);
   });
 
   it("answers byte ranges in the editor and on the site's hosts, as a video element asks", async () => {
