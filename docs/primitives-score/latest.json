@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-03T08:38:16.849Z",
+  "generatedAt": "2026-12-03T09:39:43.136Z",
   "versions": {
     "mdn-data": "2.27.1",
     "@mdn/browser-compat-data": "8.1.7",
     "playwright": "1.64.1"
   },
-  "durationSeconds": 595,
+  "durationSeconds": 507,
   "matrix": {
     "surfaces": {
       "format": {
@@ -8472,8 +8472,8 @@
   },
   "roundTrip": {
     "nodesToJsxToNodes": {
-      "pass": 147,
-      "total": 151
+      "pass": 148,
+      "total": 152
     },
     "jsxToNodesToRender": {
       "pass": 19,
@@ -8790,6 +8790,11 @@
       },
       {
         "id": "preset: image",
+        "direction": "nodes-jsx-nodes",
+        "pass": true
+      },
+      {
+        "id": "preset: video",
         "direction": "nodes-jsx-nodes",
         "pass": true
       },
@@ -9691,7 +9696,8 @@
       "form control",
       "form",
       "form submit",
-      "sticky bar"
+      "sticky bar",
+      "video"
     ],
     "styleKeysWritten": [
       "--probe",
@@ -10490,7 +10496,8 @@
       "button",
       "div",
       "img",
-      "p"
+      "p",
+      "video"
     ],
     "presetsPlaced": [
       "tabs",
