@@ -477,7 +477,7 @@ enum SiteBranchStatus {
   @@schema("public")
 }
 
-/// One uploaded site image (favicon or sharing image, src/lib/site/siteImages.ts): the checked bytes, stored once
+/// One uploaded site file (a favicon, a sharing image, a scene picture, a video or its still, src/lib/site/siteImages.ts): the checked bytes, stored once
 /// per site and SHA-256, named in the settings by `/site-images/<sha256>.<ext>` and served on the site's own hosts
 /// (src/app/site-images/[file]/route.ts). Never updated; deleted only once nothing names it (no setting, no page,
 /// no kept revision, which freezes the path). Deleting the site deletes its images.
@@ -491,7 +491,8 @@ model SiteImage {
   tenantGroupId String @map("tenant_group_id")
 
   sha256      String
-  // Read from the bytes, never from the request: image/png, image/jpeg, image/webp or image/x-icon.
+  // Read from the bytes, never from the request: image/png, image/jpeg, image/webp or image/x-icon, or video/mp4
+  // (a page's video, docs/plans/2026-12-03-site-video-files.md; at most 4 MB, a picture at most 2 MB).
   contentType String @map("content_type")
   byteSize    Int    @map("byte_size")
   width       Int

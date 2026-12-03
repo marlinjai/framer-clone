@@ -2,8 +2,9 @@
 //
 // GET /api/projects/<projectId>/images/<sha256>  -> the image bytes
 //
-// An uploaded image of the project's site, for the editor: the previews in Site
-// settings and Page settings. Visitors read the same bytes on the site's own
+// An uploaded file of the project's site, for the editor: the previews in Site
+// settings and Page settings, and a video on the canvas and in the preview, which
+// asks for byte ranges (answered with 206, src/server/sites/siteFileResponse.ts). Visitors read the same bytes on the site's own
 // hosts (src/app/site-images/[file]/route.ts). Guarded like every per-project
 // editor route (src/server/domains/guard.ts) with `viewSite`; an unknown,
 // malformed or another site's hash answers 404 `image_not_found`, never
@@ -27,10 +28,11 @@ import {
   SiteImageError,
   deleteSiteImage,
   matchesEtag,
-  readSiteImage,
   readSiteImageType,
   siteImageHeaders,
 } from '@/server/sites/siteImages';
+import { siteFileResponse } from '@/server/sites/siteFileResponse';
+import { readSiteFileForServing } from '@/server/sites/siteFileCache';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -52,12 +54,10 @@ async function handleGET(req: Request, { params }: Ctx): Promise<Response> {
     if (!type) return notFound();
     return new Response(null, { status: 304, headers: siteImageHeaders(sha256, type, 'private') });
   }
-  const image = await readSiteImage(auth.project.id, sha256);
+  // A video from the process's kept copy after the first read (src/server/sites/siteFileCache.ts).
+  const image = await readSiteFileForServing(auth.project.id, sha256);
   if (!image) return notFound();
-  return new Response(Buffer.from(image.bytes), {
-    status: 200,
-    headers: { ...siteImageHeaders(sha256, image.contentType, 'private'), 'content-length': String(image.bytes.byteLength) },
-  });
+  return siteFileResponse(req, image.bytes, siteImageHeaders(sha256, image.contentType, 'private'));
 }
 
 async function handleDELETE(req: Request, { params }: Ctx): Promise<Response> {

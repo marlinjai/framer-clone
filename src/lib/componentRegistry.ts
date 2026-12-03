@@ -55,6 +55,7 @@ import {
   Table2 as GridDataIcon,
   FolderTree as TreeIcon,
   ListTree as TreegridIcon,
+  Film as VideoIcon,
 } from 'lucide-react';
 import type { IntrinsicElementType, PropsRecord } from '@/models/ComponentModel';
 import type { PresetKind } from '@/lib/behaviour/presets';
@@ -495,6 +496,31 @@ export const COMPONENT_REGISTRY: Record<string, ComponentRegistryEntry> = {
       src: { label: 'Image source', allowedModes: ['read'], scopeHint: 'any' },
       alt: { label: 'Alt text', allowedModes: ['read'], scopeHint: 'any' },
     },
+  },
+  // A video stored with the site (plan docs/plans/2026-12-03-site-video-files.md): empty until a file is
+  // uploaded in the properties panel's Video section, with controls so a visitor can always play and stop it.
+  video: {
+    id: 'video',
+    label: 'Video',
+    category: 'basic',
+    icon: VideoIcon,
+    iconClassName: 'bg-orange-100 text-orange-600',
+    htmlType: 'video',
+    defaultProps: {
+      controls: true,
+      playsInline: true,
+      preload: 'metadata',
+      'aria-label': 'Video',
+      style: {
+        display: 'block',
+        width: '100%',
+        height: 'auto',
+        aspectRatio: '16 / 9',
+        borderRadius: '8px',
+        backgroundColor: '#000000',
+      },
+    },
+    defaultSize: { width: 640, height: 360 },
   },
   container: {
     id: 'container',

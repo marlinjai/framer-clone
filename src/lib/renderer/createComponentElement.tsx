@@ -52,6 +52,7 @@ import { isMapEmbed } from '@/lib/mapEmbed/mapEmbed';
 import { createMapEmbedElement } from '@/lib/renderer/mapEmbed/mapEmbedElement';
 import { hasCustomCode } from '@/lib/customCode/customCode';
 import { CustomCodeOnEditorSurface } from '@/lib/renderer/customCode/customCodeSurfaceContext';
+import { SiteFileElement, namesSiteFile } from '@/lib/renderer/siteFiles/siteFileElement';
 import { shopPartRoleOf } from '@/lib/commerce/parts';
 import { ShopPartElement } from '@/lib/commerce/shopRuntime';
 
@@ -301,6 +302,15 @@ export function createComponentElement(
     const formKind = formKindOfComponent(component);
     if (formKind) {
       return createEditorFormElement(formKind, component, propsWithIdentity, content);
+    }
+
+    // A video or its still stored with the site: the editor's own address of the file on these surfaces.
+    if (namesSiteFile(propsWithIdentity)) {
+      return (
+        <SiteFileElement tag={String(component.type)} domProps={propsWithIdentity} isVoid={isVoidTag(component.type as string)}>
+          {content}
+        </SiteFileElement>
+      );
     }
 
     if (isVoidTag(component.type as string)) {

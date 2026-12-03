@@ -1,12 +1,14 @@
 // src/app/api/projects/[projectId]/images/route.ts
 //
-// POST /api/projects/<projectId>/images?kind=favicon|sharing   body: the file's bytes
+// POST /api/projects/<projectId>/images?kind=favicon|sharing|scene|poster|video   body: the file's bytes
 //   -> 201 { sha256, contentType, byteSize, width, height, path, warnings }   stored now
 //   -> 200 { ... }                                                           the site stored these bytes before
 //
 // The upload of a site's favicon or sharing image (Site settings, and a page's
-// own sharing image in Page settings). The body is the file itself, read as a
-// bounded stream (at most 2 MB, also without a Content-Length); the type comes
+// own sharing image in Page settings), an FX scene's picture, and a video and its
+// poster (the properties panel's Video section). The body is the file itself, read
+// as a bounded stream (at most 2 MB, 4 MB for a video, also without a
+// Content-Length); the type comes
 // from the bytes, never from the Content-Type or a file name
 // (src/lib/site/siteImages.ts: PNG or ICO for a favicon, PNG, JPEG or WebP for
 // a sharing image, never SVG). `path` is what the settings store; it is served
@@ -39,7 +41,7 @@
 
 import { jsonError } from '@/lib/api/respond';
 import { withAuthAvailability } from '@/lib/authBrainAvailability';
-import { MAX_SITE_IMAGE_BYTES, isSiteImageKind, siteImageWarnings, tooLargeProblem } from '@/lib/site/siteImages';
+import { isSiteImageKind, maxSiteFileBytes, siteImageWarnings, siteVideoWarnings, tooLargeProblem } from '@/lib/site/siteImages';
 import { boundedBytes } from '@/server/books/http/boundedBody';
 import { authorizeDomainProject } from '@/server/domains/guard';
 import { SiteImageError, listSiteImages, storeSiteImage } from '@/server/sites/siteImages';
@@ -57,21 +59,21 @@ async function handlePOST(req: Request, { params }: Ctx): Promise<Response> {
 
   const kind = new URL(req.url).searchParams.get('kind');
   if (!isSiteImageKind(kind)) {
-    return jsonError('bad_kind', 'Say which image this is: kind=favicon, kind=sharing or kind=scene.', 400);
+    return jsonError('bad_kind', 'Say which file this is: kind=favicon, kind=sharing, kind=scene, kind=poster or kind=video.', 400);
   }
   // Counted before the body is read: every attempt, accepted or not.
   const limited = getUploadRateLimiter().hit('site-images', auth.userId, Date.now());
   if (!limited.ok) return uploadRateLimitedResponse(limited.retryAfterSec);
-  const bytes = await boundedBytes(req, MAX_SITE_IMAGE_BYTES);
+  const bytes = await boundedBytes(req, maxSiteFileBytes(kind));
   if (bytes === null) {
-    const problem = tooLargeProblem();
+    const problem = tooLargeProblem(undefined, kind);
     return jsonError(problem.code, problem.message, problem.status);
   }
   try {
     const { image, created } = await storeSiteImage(auth.project, bytes, kind, auth.userId);
     console.info(`[site-images] site ${auth.project.id}: ${image.sha256} ${created ? 'stored' : 'already stored'} (${image.byteSize} bytes)`);
     return Response.json(
-      { ...image, warnings: siteImageWarnings(kind, image) },
+      { ...image, warnings: kind === 'video' ? siteVideoWarnings(bytes) : siteImageWarnings(kind, image) },
       { status: created ? 201 : 200, headers: { 'cache-control': 'no-store' } },
     );
   } catch (err) {

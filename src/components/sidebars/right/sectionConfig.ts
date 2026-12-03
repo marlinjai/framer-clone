@@ -6,8 +6,8 @@ import { isMapEmbed } from '@/lib/mapEmbed/mapEmbed';
 import { isFxScene } from '@/lib/fxScene/marker';
 import { hasCustomCode } from '@/lib/customCode/customCode';
 
-export type ComponentCategory = 'viewport' | 'placement' | 'container' | 'text' | 'link' | 'image' | 'generic' | 'form' | 'formField' | 'formSubmit' | 'stickyCta' | 'mapEmbed' | 'fxScene' | 'customCode';
-export type SectionId = 'component' | 'size' | 'position' | 'layout' | 'typography' | 'image' | 'styles' | 'effects' | 'form' | 'stickyCta' | 'mapEmbed' | 'fxScene' | 'customCode' | 'link' | 'custom';
+export type ComponentCategory = 'viewport' | 'placement' | 'container' | 'text' | 'link' | 'image' | 'video' | 'generic' | 'form' | 'formField' | 'formSubmit' | 'stickyCta' | 'mapEmbed' | 'fxScene' | 'customCode';
+export type SectionId = 'component' | 'size' | 'position' | 'layout' | 'typography' | 'image' | 'video' | 'styles' | 'effects' | 'form' | 'stickyCta' | 'mapEmbed' | 'fxScene' | 'customCode' | 'link' | 'custom';
 
 // Exported so the AI page generator's schema docs (src/lib/ai/pageGen/schema.ts)
 // offer exactly the tags this properties panel knows how to edit.
@@ -33,6 +33,7 @@ export function getComponentCategory(component: ComponentInstance): ComponentCat
   // (plan docs/plans/2026-11-02-sandboxed-custom-code.md, slice C4).
   if (hasCustomCode(component.props)) return 'customCode';
   if (component.type === 'img') return 'image';
+  if (component.type === 'video') return 'video';
   if (component.type === 'a') return 'link';
   if (TEXT_TYPES.has(component.type)) return 'text';
   if (CONTAINER_TYPES.has(component.type)) return 'container';
@@ -54,6 +55,8 @@ export const SECTION_MAP: Record<ComponentCategory, SectionId[]> = {
   // A link is text with a target: the Link section first.
   link:      ['link', 'size', 'position', 'typography', 'styles', 'effects', 'custom'],
   image:     ['size', 'position', 'image', 'styles', 'effects', 'custom'],
+  // The file and how it plays first (plan docs/plans/2026-12-03-site-video-files.md).
+  video:     ['video', 'size', 'position', 'styles', 'effects', 'custom'],
   generic:   ['size', 'position', 'styles', 'effects', 'custom'],
   // A form may reveal like any section; single fields and the submit button
   // do not animate (hover-everything is one of the design tells).

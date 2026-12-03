@@ -20,6 +20,7 @@ import type { ProjectSnapshotOut } from '@/models/ProjectModel';
 import { openProject } from '@/stores/openProject';
 import { CustomCodeSurfaceContext } from '@/lib/renderer/customCode/customCodeSurfaceContext';
 import { STANDALONE_CUSTOM_CODE_SURFACE } from '@/components/CustomCodeSurface';
+import { SiteFilesContext } from '@/lib/renderer/siteFiles/siteFileElement';
 
 const PreviewShell = dynamic(
   () => import('@/components/preview/PreviewShell'),
@@ -52,7 +53,10 @@ export default function PreviewMount({
   // from slice C3, its frame), never the editor's tile (src/lib/renderer/customCode).
   return (
     <CustomCodeSurfaceContext.Provider value={STANDALONE_CUSTOM_CODE_SURFACE}>
-      <PreviewShell missingPageId={opened.current.missingPageId} />
+      {/* A video stored with the site plays from the editor's copy here (src/lib/renderer/siteFiles). */}
+      <SiteFilesContext.Provider value={projectSnapshot.id}>
+        <PreviewShell missingPageId={opened.current.missingPageId} />
+      </SiteFilesContext.Provider>
     </CustomCodeSurfaceContext.Provider>
   );
 }

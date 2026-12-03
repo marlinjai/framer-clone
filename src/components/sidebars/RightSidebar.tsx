@@ -16,6 +16,7 @@ import { InteractionsSection } from './right/sections/InteractionsSection';
 import { PageStatePanel } from './right/sections/PageStatePanel';
 import { holdsBehaviour } from './right/sections/behaviourShared';
 import { CustomCodeSection } from './right/sections/CustomCodeSection';
+import { VideoSection } from './right/sections/VideoSection';
 
 const SECTION_COMPONENTS: Record<SectionId, React.ComponentType<{ component: ComponentInstance; breakpointId?: string }>> = {
   component: ComponentSection,
@@ -24,6 +25,7 @@ const SECTION_COMPONENTS: Record<SectionId, React.ComponentType<{ component: Com
   layout: LayoutSection,
   typography: TypographySection,
   image: ImageSection,
+  video: VideoSection,
   styles: StylesSection,
   effects: EffectsSection,
   form: FormSection,

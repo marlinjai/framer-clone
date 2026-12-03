@@ -15,7 +15,7 @@ import {
   namedSiteImages,
   editorSiteImageUrl,
   isSiteImagePath,
-  parseSiteImageFile,
+  parseSiteFile,
   parseSiteImagePath,
   siteImagePath,
   siteImageWarnings,
@@ -109,7 +109,7 @@ describe('site image paths', () => {
     expect(siteImagePath(SHA, 'image/jpeg')).toBe(`/site-images/${SHA}.jpg`);
     expect(siteImagePath(SHA, 'image/x-icon')).toBe(`/site-images/${SHA}.ico`);
     expect(parseSiteImagePath(`/site-images/${SHA}.webp`)).toEqual({ sha256: SHA, contentType: 'image/webp' });
-    expect(parseSiteImageFile(`${SHA}.ico`)).toEqual({ sha256: SHA, contentType: 'image/x-icon' });
+    expect(parseSiteFile(`${SHA}.ico`)).toEqual({ sha256: SHA, contentType: 'image/x-icon' });
   });
 
   it('accepts nothing but the exact shape', () => {

@@ -81,7 +81,7 @@ function makeFakePrisma() {
     siteDomain,
     siteRevision,
     // The images a save names must be stored (empty unless a test names one).
-    siteImage: { findMany: vi.fn(async () => [] as Array<{ sha256: string }>) },
+    siteImage: { findMany: vi.fn(async () => [] as Array<{ sha256: string; contentType: string }>) },
     // No closed site branch records (src/server/sites/branches/closed.ts): a missing site reads as missing.
     siteBranch: { findFirst: vi.fn(async () => null as unknown), updateMany: vi.fn(async () => ({ count: 0 })) },
     // Typed with the options argument (tests read it from the calls); the fake only runs the callback.
@@ -475,7 +475,7 @@ describe('SiteRepository.saveProject concurrency', () => {
       seen.push(text.replace(/\s+/g, ' ').trim());
       return /SELECT branch_of_site_id/.test(text) ? [{ branch_of_site_id: 'main_1' }] : [];
     });
-    prisma.siteImage.findMany.mockResolvedValue([{ sha256: sha }]);
+    prisma.siteImage.findMany.mockResolvedValue([{ sha256: sha, contentType: 'image/png' }]);
     const named = { ...(project() as object), siteSettings: { faviconUrl: `/site-images/${sha}.png` } } as never;
     await repo.saveProject(SCOPE, named, { expectedVersion: 1 });
     // The four locks, then (after every lock) the one read of whether main stores custom code (D114).
