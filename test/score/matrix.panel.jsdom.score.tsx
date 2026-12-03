@@ -110,6 +110,8 @@ const SCENARIOS: Scenario[] = [
   { label: 'form', ...preset('form') },
   { label: 'form submit', ...preset('formSubmit') },
   { label: 'sticky bar', ...preset('stickyCta') },
+  // The Video section (docs/plans/2026-12-03-site-video-files.md): its switches write how a video plays.
+  { label: 'video', ...preset('video') },
 ];
 
 function setUp(scenario: Scenario): ComponentInstance {

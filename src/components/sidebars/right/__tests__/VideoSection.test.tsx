@@ -44,7 +44,9 @@ describe('the Video section', () => {
     expect(video.type).toBe('video');
     expect(getComponentCategory(video)).toBe('video');
     expect(SECTION_MAP.video[0]).toBe('video');
-    for (const key of ['src', 'poster', 'autoPlay', 'muted', 'aria-label']) expect(ownedProps('video').has(key)).toBe(true);
+    for (const key of ['autoPlay', 'controls', 'loop', 'aria-label']) expect(ownedProps('video').has(key)).toBe(true);
+    // What has no control of its own here stays in the Custom section: a typed address, muted, inline.
+    for (const key of ['src', 'poster', 'muted', 'playsInline']) expect(ownedProps('video').has(key)).toBe(false);
     // From the Components panel: controls on, so a visitor can always play and stop it.
     expect(props(video)).toMatchObject({ controls: true, playsInline: true, preload: 'metadata' });
   });
