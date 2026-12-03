@@ -222,7 +222,8 @@ describe('shards', () => {
   it('put the longest first into the emptiest shard and stay within the cap', () => {
     const shards = select.shard(specs, durations);
     expect(shards.length).toBeLessThanOrEqual(10);
-    const longest = Math.max(...specs.map((spec) => durations[spec]));
+    // A spec not measured yet weighs the 60 s default, as in shard itself, so a new spec never makes this NaN.
+    const longest = Math.max(...specs.map((spec) => durations[spec] ?? 60_000));
     const loads = shards.map((s: { ms: number }) => s.ms);
     // No shard is more than the longest file over the lightest one: the greedy bound.
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(longest);
