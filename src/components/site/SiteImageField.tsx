@@ -45,6 +45,8 @@ const ACCEPT: Record<SiteImageKind, string> = {
   favicon: 'image/png,image/x-icon,image/vnd.microsoft.icon,.png,.ico',
   sharing: 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp',
   scene: 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp',
+  poster: 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp',
+  video: 'video/mp4,.mp4',
 };
 
 const TYPE_NAMES: Record<string, string> = {

@@ -85,6 +85,7 @@ const FORM_FIELD_PROPS = [
 const CATEGORY_PROPS: Partial<Record<ComponentCategory, readonly string[]>> = {
   link: ['href'],
   image: ['src', 'alt'],
+  video: ['src', 'poster', 'controls', 'loop', 'autoPlay', 'muted', 'playsInline', 'aria-label'],
   form: ['formName', 'successBehavior', 'successMessage', 'redirectPageId', 'notifyEmail'],
   formField: FORM_FIELD_PROPS,
   formSubmit: ['loadingLabel'],

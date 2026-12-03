@@ -70,6 +70,7 @@ import { isDatabaseConflict } from './dbConflict';
 import { validateBranchName } from '@/lib/sites/branches';
 import { clearExpiredKeptCopies, forgetBranchContent, freeOpenName } from './branches/repository';
 import { namedSiteImages } from '@/lib/site/siteImages';
+import { elementSiteFilePaths } from '@/lib/site/elementSiteFiles';
 import { fxSiteImagePaths } from '@/lib/fxScene/fxScene';
 import { normalizeSiteSettings } from '@/lib/site/siteSettings';
 import { themeBoundsErrors } from '@/lib/site/theme';
@@ -191,7 +192,7 @@ function carriesCustomCodeProposal(texts: readonly string[]): boolean {
   return texts.some((text) => CUSTOM_CODE_PROPOSAL.test(text));
 }
 
-/** The uploaded images a save names: in the settings, as a page's sharing image, in an FX scene on a page or in a component. */
+/** The uploaded files a save names: in the settings, as a page's sharing image, in an FX scene, or as an element's video or poster, on a page or in a component. */
 function namedImagesOf(persisted: PersistedSite): ReturnType<typeof namedSiteImages> {
   return namedSiteImages(persisted.siteSettings, [
     ...persisted.pages.map((p) => (p.snapshot as { metadata?: { ogImage?: unknown } }).metadata?.ogImage),
@@ -199,6 +200,9 @@ function namedImagesOf(persisted: PersistedSite): ReturnType<typeof namedSiteIma
     // Reusable component definitions hold nodes too. A save that sends none
     // leaves the stored ones as they are, checked when they were saved.
     ...fxSiteImagePaths(persisted.components),
+    // A video and its poster, named by an element (src/lib/site/elementSiteFiles.ts).
+    ...persisted.pages.flatMap((p) => elementSiteFilePaths(p.snapshot)),
+    ...elementSiteFilePaths(persisted.components),
   ]);
 }
 

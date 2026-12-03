@@ -24,17 +24,27 @@
 //     prove an SVG harmless. A PNG of 512 by 512 pixels covers every browser
 //     and the home screen icons; an SVG hosted elsewhere can still be entered
 //     by its https address.
-//   - sharing image, and a picture an FX scene shows (kind `scene`): PNG, JPEG or WebP.
-//   - both: at most 2 MB and 8000 pixels on each side.
+//   - sharing image, a picture an FX scene shows (kind `scene`) and a video's poster
+//     (kind `poster`): PNG, JPEG or WebP.
+//   - every picture: at most 2 MB and 8000 pixels on each side.
+//   - a video (kind `video`, plan docs/plans/2026-12-03-site-video-files.md): MP4 with a
+//     video track, at most 4 MB, read by ./videoHeader.ts. It is stored and served like a
+//     picture, at `/site-images/<sha256>.mp4`, but is never a picture: the paths a favicon,
+//     a sharing image or a scene accepts (parseSiteImagePath) name pictures only, and a
+//     page names a video in an element's src (./elementSiteFiles.ts).
 // Shapes that work but look poor (a non-square or small favicon, a sharing
 // image far from 1.91 to 1 or under 600 by 315) are warnings, never refusals.
 
 import { readImageSize, sniffImageType, looksLikeSvg, type SniffedImageType } from '@/lib/images/imageHeader';
+import { looksLikeMp4, readMp4, type SiteVideoContentType, type VideoFacts } from './videoHeader';
 
-export const SITE_IMAGE_KINDS = ['favicon', 'sharing', 'scene'] as const;
+export const SITE_IMAGE_KINDS = ['favicon', 'sharing', 'scene', 'poster', 'video'] as const;
 export type SiteImageKind = (typeof SITE_IMAGE_KINDS)[number];
 
-export type SiteImageContentType = SniffedImageType;
+/** What a stored site file is: a picture, or a video. */
+export type SiteImageContentType = SniffedImageType | SiteVideoContentType;
+/** A stored picture's type: what a favicon, a sharing image, a scene or a poster may name. */
+export type SitePictureType = SniffedImageType;
 
 /** The types each kind accepts. */
 export const SITE_IMAGE_TYPES: Record<SiteImageKind, readonly SiteImageContentType[]> = {
@@ -42,10 +52,23 @@ export const SITE_IMAGE_TYPES: Record<SiteImageKind, readonly SiteImageContentTy
   sharing: ['image/png', 'image/jpeg', 'image/webp'],
   // A picture an FX scene shows in an image layer (src/lib/fxScene/fxScene.ts).
   scene: ['image/png', 'image/jpeg', 'image/webp'],
+  // The still a video element shows before it plays.
+  poster: ['image/png', 'image/jpeg', 'image/webp'],
+  video: ['video/mp4'],
 };
 
-/** The largest upload, in bytes. */
+/** The largest picture upload, in bytes. */
 export const MAX_SITE_IMAGE_BYTES = 2 * 1024 * 1024;
+/**
+ * The largest video upload, in bytes: a short muted loop for a page (the Sites video plan budgets
+ * 3 MB for a 13 second 1080p cut). A file this size is read whole for every request it answers.
+ */
+export const MAX_SITE_VIDEO_BYTES = 4 * 1024 * 1024;
+
+/** The largest upload of one kind, in bytes. */
+export function maxSiteFileBytes(kind: SiteImageKind): number {
+  return kind === 'video' ? MAX_SITE_VIDEO_BYTES : MAX_SITE_IMAGE_BYTES;
+}
 /** The longest side, in pixels. */
 export const MAX_SITE_IMAGE_PX = 8000;
 /** The smallest favicon side, in pixels. */
@@ -70,15 +93,22 @@ const EXTENSIONS: Record<SiteImageContentType, string> = {
   'image/jpeg': 'jpg',
   'image/webp': 'webp',
   'image/x-icon': 'ico',
+  'video/mp4': 'mp4',
 };
 const TYPE_OF_EXTENSION: Record<string, SiteImageContentType> = {
   png: 'image/png',
   jpg: 'image/jpeg',
   webp: 'image/webp',
   ico: 'image/x-icon',
+  mp4: 'video/mp4',
 };
 
-const FILE = /^([0-9a-f]{64})\.(png|jpg|webp|ico)$/;
+const FILE = /^([0-9a-f]{64})\.(png|jpg|webp|ico|mp4)$/;
+
+/** True for a stored picture's type, false for a video. */
+export function isSitePictureType(type: SiteImageContentType): type is SitePictureType {
+  return type.startsWith('image/');
+}
 
 export function isSiteImageKind(value: unknown): value is SiteImageKind {
   return typeof value === 'string' && (SITE_IMAGE_KINDS as readonly string[]).includes(value);
@@ -89,21 +119,32 @@ export function siteImagePath(sha256: string, contentType: SiteImageContentType)
   return `${SITE_IMAGE_PREFIX}${sha256}.${EXTENSIONS[contentType]}`;
 }
 
-/** The hash and type named by the last path segment (`<sha256>.<ext>`), or null. */
-export function parseSiteImageFile(file: string): { sha256: string; contentType: SiteImageContentType } | null {
+/** The hash and type named by the last path segment (`<sha256>.<ext>`), a picture or a video, or null. */
+export function parseSiteFile(file: string): { sha256: string; contentType: SiteImageContentType } | null {
   const match = FILE.exec(file);
   return match ? { sha256: match[1], contentType: TYPE_OF_EXTENSION[match[2]] } : null;
 }
 
-/** The hash and type of a site image path, or null for anything else (an https URL included). */
-export function parseSiteImagePath(value: string): { sha256: string; contentType: SiteImageContentType } | null {
+/** The hash and type of a stored file's path, a picture or a video, or null (an https URL included). */
+export function parseSiteFilePath(value: string): { sha256: string; contentType: SiteImageContentType } | null {
   if (typeof value !== 'string' || !value.startsWith(SITE_IMAGE_PREFIX)) return null;
-  return parseSiteImageFile(value.slice(SITE_IMAGE_PREFIX.length));
+  return parseSiteFile(value.slice(SITE_IMAGE_PREFIX.length));
 }
 
-/** True for `/site-images/<sha256>.<ext>`, exactly. */
+/** The hash and type of a stored picture's path, or null for anything else: a video's path, an https URL. */
+export function parseSiteImagePath(value: string): { sha256: string; contentType: SitePictureType } | null {
+  const parsed = parseSiteFilePath(value);
+  return parsed && isSitePictureType(parsed.contentType) ? { sha256: parsed.sha256, contentType: parsed.contentType } : null;
+}
+
+/** True for a stored picture's path, `/site-images/<sha256>.<png|jpg|webp|ico>`, exactly. */
 export function isSiteImagePath(value: string): boolean {
   return parseSiteImagePath(value) !== null;
+}
+
+/** True for a stored video's path, `/site-images/<sha256>.mp4`, exactly. */
+export function isSiteVideoPath(value: string): boolean {
+  return parseSiteFilePath(value)?.contentType === 'video/mp4';
 }
 
 /**
@@ -120,15 +161,21 @@ export function namedSiteImages(
   const named = new Map<string, string>();
   for (const value of [siteSettings?.faviconUrl, siteSettings?.ogImageUrl, ...pageImages]) {
     if (typeof value !== 'string') continue;
-    const parsed = parseSiteImagePath(value);
+    const parsed = parseSiteFilePath(value);
     if (parsed) named.set(parsed.sha256, value);
   }
   return named;
 }
 
-/** The editor's own address of an uploaded image (the dialogs' preview, behind sign-in). */
+/** The editor's own address of an uploaded picture (the dialogs' preview, behind sign-in). */
 export function editorSiteImageUrl(projectId: string, value: string): string | null {
   const parsed = parseSiteImagePath(value);
+  return parsed ? `/api/projects/${encodeURIComponent(projectId)}/images/${parsed.sha256}` : null;
+}
+
+/** The editor's own address of any stored file, a picture or a video (the canvas and the preview, behind sign-in). */
+export function editorSiteFileUrl(projectId: string, value: string): string | null {
+  const parsed = parseSiteFilePath(value);
   return parsed ? `/api/projects/${encodeURIComponent(projectId)}/images/${parsed.sha256}` : null;
 }
 
@@ -155,7 +202,15 @@ function refuse(code: SiteImageProblem['code'], message: string): SiteImageCheck
 }
 
 /** The refusal for a file over the size limit (the route answers it before reading the whole body). */
-export function tooLargeProblem(byteSize?: number): SiteImageProblem {
+export function tooLargeProblem(byteSize?: number, kind?: SiteImageKind): SiteImageProblem {
+  if (kind === 'video') {
+    const actual = byteSize === undefined ? `This file is larger than ${formatBytes(MAX_SITE_VIDEO_BYTES)}` : `This file has ${formatBytes(byteSize)}`;
+    return {
+      code: 'image_too_large',
+      status: 413,
+      message: `${actual}; a video may have at most ${formatBytes(MAX_SITE_VIDEO_BYTES)}. Export it shorter or at a smaller size (an MP4 with H.264 at 720p keeps a short loop small) and upload it again.`,
+    };
+  }
   const actual = byteSize === undefined ? 'This file is larger than 2 MB' : `This file has ${formatBytes(byteSize)}`;
   return {
     code: 'image_too_large',
@@ -170,6 +225,7 @@ export function tooLargeProblem(byteSize?: number): SiteImageProblem {
  * message that says what to do next.
  */
 export function checkSiteImage(bytes: Uint8Array, kind: SiteImageKind): SiteImageCheck {
+  if (kind === 'video') return checkSiteVideo(bytes);
   const type = sniffImageType(bytes);
   if (!type || !SITE_IMAGE_TYPES[kind].includes(type)) {
     if (looksLikeSvg(bytes)) {
@@ -184,7 +240,7 @@ export function checkSiteImage(bytes: Uint8Array, kind: SiteImageKind): SiteImag
       'unsupported_image_type',
       kind === 'favicon'
         ? 'A favicon must be a PNG or an ICO file. Save the icon as a PNG (512 by 512 pixels works everywhere) and upload it again.'
-        : 'A sharing image must be a PNG, JPEG or WebP file. Export it in one of these formats and upload it again.',
+        : `${kind === 'poster' ? 'A poster' : kind === 'scene' ? 'A picture' : 'A sharing image'} must be a PNG, JPEG or WebP file. Export it in one of these formats and upload it again.`,
     );
   }
   if (bytes.byteLength > MAX_SITE_IMAGE_BYTES) return { ok: false, problem: tooLargeProblem(bytes.byteLength) };
@@ -203,6 +259,32 @@ export function checkSiteImage(bytes: Uint8Array, kind: SiteImageKind): SiteImag
     return refuse('image_invalid', `This icon is ${width} by ${height} pixels; a favicon may have at most ${MAX_FAVICON_PX} pixels on each side. Save it at 512 by 512 and upload it again.`);
   }
   return { ok: true, contentType: type, width, height };
+}
+
+/** The check of a video upload: MP4 with a video track, within the size limit. */
+function checkSiteVideo(bytes: Uint8Array): SiteImageCheck {
+  if (bytes.byteLength > MAX_SITE_VIDEO_BYTES) return { ok: false, problem: tooLargeProblem(bytes.byteLength, 'video') };
+  const facts = readMp4(bytes);
+  if (!facts) {
+    return looksLikeMp4(bytes)
+      ? refuse('image_invalid', 'This file cannot be read as an MP4 video with a picture track; it may be damaged, or hold sound only. Export it again as an MP4 (H.264) and upload it.')
+      : refuse('unsupported_image_type', 'A video must be an MP4 file. Export it as an MP4 with H.264, which every browser plays, and upload it again.');
+  }
+  return { ok: true, contentType: 'video/mp4', width: facts.width, height: facts.height };
+}
+
+/** What works but plays poorly, in words for the owner. Empty when the video suits a page. */
+export function siteVideoWarnings(bytes: Uint8Array): string[] {
+  const facts: VideoFacts | null = readMp4(bytes);
+  if (!facts) return [];
+  const warnings: string[] = [];
+  if (!facts.fastStart) {
+    warnings.push('This video starts playing only once it has loaded completely. Export it with "fast start" (also called web optimised) so it plays while it loads.');
+  }
+  if (!facts.h264) {
+    warnings.push('This video is not H.264, so some browsers may not play it. Export it as H.264 for every browser.');
+  }
+  return warnings;
 }
 
 /** The recommended sharing image size and its ratio. */
@@ -224,8 +306,9 @@ export function siteImageWarnings(kind: SiteImageKind, size: { width: number; he
     }
     return warnings;
   }
-  // A scene's picture fills its box at whatever shape the box has: no shape is wrong.
-  if (kind === 'scene') return warnings;
+  // A scene's picture fills its box at whatever shape the box has, and a poster takes its video's: no shape is wrong.
+  // A video's warnings come from its bytes (siteVideoWarnings).
+  if (kind === 'scene' || kind === 'poster' || kind === 'video') return warnings;
   if (Math.abs(width / height / SHARING_RATIO - 1) > SHARING_RATIO_TOLERANCE) {
     warnings.push(`This image is ${width} by ${height} pixels. Sharing previews are shown at 1.91 to 1 (1200 by 630), so parts of it may be cut off.`);
   }

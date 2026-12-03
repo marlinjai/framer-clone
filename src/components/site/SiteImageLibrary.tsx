@@ -17,7 +17,7 @@
 import React from 'react';
 import { Loader2, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { editorSiteImageUrl, formatBytes } from '@/lib/site/siteImages';
+import { editorSiteFileUrl, formatBytes } from '@/lib/site/siteImages';
 import { uploadFailureMessage } from './SiteImageField';
 
 interface ListedImage {
@@ -122,14 +122,19 @@ export function SiteImageLibrary({ projectId, namedHere, version }: SiteImageLib
       <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
         {listing.items.map((image) => {
           const inUse = image.inUse || namedHere.has(image.sha256);
-          const preview = editorSiteImageUrl(projectId, image.path);
+          const isVideo = image.contentType === 'video/mp4';
+          const preview = editorSiteFileUrl(projectId, image.path);
           return (
             <li key={image.sha256} className="flex items-center gap-3 p-2 text-[11px]" data-testid={`site-image-row-${image.sha256}`}>
-              {preview && (
+              {preview && isVideo ? (
+                // A stored video (plan docs/plans/2026-12-03-site-video-files.md): its first frame, never playing here.
+                <video src={preview} muted preload="metadata" aria-hidden="true" className="h-8 w-12 shrink-0 rounded border border-border bg-background object-contain" />
+              ) : preview ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={preview} alt="" className="h-8 w-12 shrink-0 rounded border border-border bg-background object-contain" />
-              )}
+              ) : null}
               <span className="min-w-0 flex-1 text-muted-foreground">
+                {isVideo ? 'Video, ' : ''}
                 {image.width} by {image.height} pixels, {formatBytes(image.byteSize)}
               </span>
               {inUse ? (

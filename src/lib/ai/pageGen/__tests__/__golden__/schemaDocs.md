@@ -234,6 +234,7 @@ library default of its kind; a plain system stack (system-ui, Georgia, ...) is k
 - section: may have children or text; props: imageQuery
 - span: may have children or text
 - strong: may have children or text
+- video: may have children or text
 
 ## Presets (from the editor's component registry)
 
@@ -347,6 +348,9 @@ library default of its kind; a plain system stack (system-ui, Georgia, ...) is k
 - type: div
 - shop control "variant-selector": the page adds its parts (buttons, fields, messages) as child nodes in the site language, which the user then styles. Use it only when the brief clearly asks for it. Put the add to cart and any price bound to the variant ({{variant.price.*}}) INSIDE it, as its children: they follow the visitor's choice only there. Never write its parts.
 - defaults: {"data-component-kind":"variant-selector","style":{"display":"flex","flexDirection":"column","gap":"8px","padding":"12px"}}
+### preset "video" (Video, category basic)
+- type: video
+- defaults: {"aria-label":"Video","controls":true,"playsInline":true,"preload":"metadata","style":{"aspectRatio":"16 / 9","backgroundColor":"#000000","borderRadius":"8px","display":"block","height":"auto","width":"100%"}}
 
 ## Style keys
 

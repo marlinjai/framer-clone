@@ -1,8 +1,9 @@
 // src/app/site-images/[file]/route.ts
 //
-// GET /site-images/<sha256>.<ext>, per host: an uploaded image of the site the
-// request's host names (its favicon or a sharing image, src/lib/site/
-// siteImages.ts). Served on the platform subdomain and on every custom domain
+// GET /site-images/<sha256>.<ext>, per host: an uploaded file of the site the
+// request's host names (its favicon, a sharing image, a scene's picture, a video
+// or its poster, src/lib/site/siteImages.ts). A byte range is answered with 206
+// (src/server/sites/siteFileResponse.ts): a video element asks for ranges. Served on the platform subdomain and on every custom domain
 // of a published site, so a path frozen into a revision keeps working whatever
 // domain is connected later. No session is read: the host alone decides the
 // site, and only that site's images are served.
@@ -18,11 +19,12 @@
 // The hash is unguessable, so an image uploaded but not yet published is
 // reachable only by someone who already has its address.
 
-import { parseSiteImageFile } from '@/lib/site/siteImages';
+import { parseSiteFile } from '@/lib/site/siteImages';
 import { isPreviewHost } from '@/lib/sites/previewHost';
 import { resolvePreviewLink } from '@/server/sites/branches/previewLinks';
 import { getCachedPublishedSite } from '@/server/sites/cachedResolver';
 import { matchesEtag, readSiteImage, readSiteImageType, siteImageHeaders } from '@/server/sites/siteImages';
+import { siteFileResponse } from '@/server/sites/siteFileResponse';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -52,7 +54,7 @@ function asPreview(response: Response, image = false): Response {
 
 export async function GET(request: Request, { params }: Ctx): Promise<Response> {
   const { file } = await params;
-  const named = parseSiteImageFile(file);
+  const named = parseSiteFile(file);
   if (!named) return isPreviewHost(request.headers.get('host')) ? asPreview(notFound()) : notFound();
 
   // A branch's public preview shows its site's images (they belong to main), but privately: the address is a
@@ -69,7 +71,7 @@ export async function GET(request: Request, { params }: Ctx): Promise<Response> 
   }
   if (!siteId) return preview ? asPreview(notFound()) : notFound();
   const headersFor = (sha: string, type: string) => siteImageHeaders(sha, type, visibility);
-  const answer = (response: Response) => (preview ? asPreview(response, response.status === 200 || response.status === 304) : response);
+  const answer = (response: Response) => (preview ? asPreview(response, response.status === 200 || response.status === 206 || response.status === 304) : response);
 
   if (matchesEtag(request.headers.get('if-none-match'), named.sha256)) {
     const type = await readSiteImageType(siteId, named.sha256);
@@ -78,10 +80,5 @@ export async function GET(request: Request, { params }: Ctx): Promise<Response> 
   }
   const image = await readSiteImage(siteId, named.sha256);
   if (!image || image.contentType !== named.contentType) return answer(notFound());
-  return answer(
-    new Response(Buffer.from(image.bytes), {
-      status: 200,
-      headers: { ...headersFor(named.sha256, image.contentType), 'content-length': String(image.bytes.byteLength) },
-    }),
-  );
+  return answer(siteFileResponse(request, image.bytes, headersFor(named.sha256, image.contentType)));
 }

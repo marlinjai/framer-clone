@@ -55,7 +55,8 @@ import { getPrismaClient } from '@/server/db';
 import type { TenantScope } from '@/server/sites';
 import { latestVersionRepository } from '@/server/sites/__tests__/latestVersionRepository';
 import { ico, icoWith, jpegHeader, png, pngHeader, svgText } from '@/lib/images/__tests__/fixtures';
-import { MAX_SITE_IMAGE_BYTES } from '@/lib/site/siteImages';
+import { MAX_SITE_IMAGE_BYTES, MAX_SITE_VIDEO_BYTES } from '@/lib/site/siteImages';
+import { mp4 } from '@/lib/site/__tests__/mp4Fixture';
 import { FX_ATTR, FX_MARKER, FX_PROP, fxSiteImagePaths } from '@/lib/fxScene/fxScene';
 import { GET as listGET, POST as uploadPOST } from '@/app/api/projects/[projectId]/images/route';
 import { DELETE as editorDELETE, GET as editorGET } from '@/app/api/projects/[projectId]/images/[sha256]/route';
@@ -711,6 +712,109 @@ describe('a path the site does not store', () => {
     await expect(
       repo.saveProject(siteA.scope, project(siteA.id, {}, '', { homeChildren: [fxBox('fx', 'https://elsewhere.example/x.png')] }), { mustExist: true }),
     ).resolves.toBeDefined();
+  });
+});
+
+describe('a video stored with the site (plan docs/plans/2026-12-03-site-video-files.md)', () => {
+  /** A video element on the home page. */
+  const videoNode = (src: string, poster?: string) => ({
+    id: 'film',
+    type: 'video',
+    componentType: 'host',
+    parentId: 'root-home',
+    props: { src, ...(poster ? { poster } : {}), controls: true },
+    children: [],
+  });
+
+  it('is uploaded as kind video, never as a picture, and read from its bytes', async () => {
+    sessionMock.mockResolvedValue(memberOf(siteA));
+    const film = mp4({ width: 1280, height: 720, mediaBytes: 3000 });
+    const res = await upload(siteA.id, film, 'video', { 'content-type': 'video/mp4' });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({
+      sha256: sha(film), contentType: 'video/mp4', width: 1280, height: 720, path: `/site-images/${sha(film)}.mp4`, warnings: [],
+    });
+    const late = mp4({ moovLast: true, mediaBytes: 3001 });
+    const warned = await (await upload(siteA.id, late, 'video', { 'content-type': 'video/mp4' })).json();
+    expect(warned.warnings[0]).toContain('fast start');
+    for (const kind of ['favicon', 'sharing', 'scene', 'poster']) {
+      expect((await upload(siteA.id, mp4({ mediaBytes: 3002 }), kind, { 'content-type': 'video/mp4' })).status, kind).toBe(415);
+    }
+    expect((await upload(siteA.id, png(64, 64), 'video')).status).toBe(415);
+    expect((await upload(siteA.id, png(64, 64), 'poster')).status).toBe(201);
+  });
+
+  it('refuses more than 4 MB, by Content-Length and by the streamed body', async () => {
+    sessionMock.mockResolvedValue(memberOf(siteA));
+    const big = mp4({ mediaBytes: MAX_SITE_VIDEO_BYTES });
+    const declared = await upload(siteA.id, big, 'video', { 'content-type': 'video/mp4', 'content-length': String(big.byteLength) });
+    expect(declared.status).toBe(413);
+    expect((await declared.json()).error.message).toContain('a video may have at most 4.0 MB');
+  });
+
+  it("answers byte ranges in the editor and on the site's hosts, as a video element asks", async () => {
+    sessionMock.mockResolvedValue(memberOf(siteA));
+    const film = mp4({ mediaBytes: 5000 });
+    await upload(siteA.id, film, 'video', { 'content-type': 'video/mp4' });
+    const size = film.byteLength;
+
+    const editorPart = await preview(siteA.id, sha(film), { range: 'bytes=0-99' });
+    expect(editorPart.status).toBe(206);
+    expect(editorPart.headers.get('content-range')).toBe(`bytes 0-99/${size}`);
+    expect(new Uint8Array(await editorPart.arrayBuffer())).toEqual(film.subarray(0, 100));
+    expect(editorPart.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+
+    const file = `${sha(film)}.mp4`;
+    for (const host of [siteA.host, customHost]) {
+      const whole = await visit(host, file);
+      expect(whole.status, host).toBe(200);
+      expect(whole.headers.get('content-type')).toBe('video/mp4');
+      expect(whole.headers.get('accept-ranges')).toBe('bytes');
+      expect(new Uint8Array(await whole.arrayBuffer())).toEqual(film);
+      const tail = await visit(host, file, { range: 'bytes=100-' });
+      expect(tail.status).toBe(206);
+      expect(tail.headers.get('content-range')).toBe(`bytes 100-${size - 1}/${size}`);
+      expect(new Uint8Array(await tail.arrayBuffer())).toEqual(film.subarray(100));
+      const suffix = await visit(host, file, { range: 'bytes=-10' });
+      expect(suffix.status).toBe(206);
+      expect(new Uint8Array(await suffix.arrayBuffer())).toEqual(film.subarray(size - 10));
+      const past = await visit(host, file, { range: `bytes=${size}-` });
+      expect(past.status).toBe(416);
+      expect(past.headers.get('content-range')).toBe(`bytes */${size}`);
+    }
+    expect((await visit(siteA.host, file, { 'if-none-match': `"${sha(film)}"` })).status).toBe(304);
+    // The hash with a picture's extension, or on another site, is no file.
+    expect((await visit(siteA.host, `${sha(film)}.png`)).status).toBe(404);
+    expect((await visit(siteB.host, file)).status).toBe(404);
+    expect((await visit(EDITOR, file)).status).toBe(404);
+  });
+
+  it('is checked on save and publish when a page names it, and cannot be deleted while it does', async () => {
+    sessionMock.mockResolvedValue(memberOf(siteA));
+    const repo = latestVersionRepository();
+    const typed = `/site-images/${'9'.repeat(64)}.mp4`;
+    await expect(
+      repo.saveProject(siteA.scope, project(siteA.id, {}, '', { homeChildren: [videoNode(typed)] }), { mustExist: true }),
+    ).rejects.toMatchObject({ code: 'site_image_missing', status: 422 });
+    await expect(repo.publishProject(siteA.scope, project(siteA.id, {}, '', { homeChildren: [videoNode(typed)] }))).rejects.toMatchObject({
+      code: 'site_image_missing',
+    });
+
+    const film = mp4({ mediaBytes: 6000 });
+    const filmPath = (await (await upload(siteA.id, film, 'video', { 'content-type': 'video/mp4' })).json()).path as string;
+    const still = png(64, 36, [1, 2, 3]);
+    const stillPath = (await (await upload(siteA.id, still, 'poster')).json()).path as string;
+    await expect(
+      repo.saveProject(siteA.scope, project(siteA.id, {}, '', { homeChildren: [videoNode(filmPath, stillPath)] }), { mustExist: true }),
+    ).resolves.toBeDefined();
+    expect((await remove(siteA.id, sha(film))).status).toBe(409);
+    expect((await remove(siteA.id, sha(still))).status).toBe(409);
+    const listed = await (await list(siteA.id)).json();
+    expect(listed.items.find((i: { sha256: string }) => i.sha256 === sha(film))).toMatchObject({ contentType: 'video/mp4', inUse: true });
+
+    // Once no page names it, it goes.
+    await repo.saveProject(siteA.scope, project(siteA.id), { mustExist: true });
+    expect((await remove(siteA.id, sha(film))).status).toBe(204);
   });
 });
 
